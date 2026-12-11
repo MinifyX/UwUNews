@@ -9,7 +9,7 @@ iOS-App zu News in UwUMail: Rust-Kern (UniFFI) plus iOS-26-App in SwiftUI. Der U
 
 ## Befehle
 - `cargo test -p uwunews-ffi [filter]`; Integrationstests in `crates/uwunews-ffi/tests/integration` gegen einen Fake-UwUMail-Server auf 127.0.0.1 (`Engine::connect` statt Browser-Anmeldung)
-- iOS (nur Mac mit Xcode 27, XcodeGen): `scripts/build-apple.sh` -> `cd ios && xcodegen generate` -> Build/Simulator
+- iOS (nur Mac mit Xcode 27, XcodeGen; am Mac von Mini `PATH=/opt/homebrew/opt/rustup/bin:$PATH`, sonst findet das Skript kein cargo): `scripts/build-apple.sh` -> `cd ios && xcodegen generate` -> Build/Simulator
 - Nur Bindings neu erzeugen: `scripts/bindings.sh` (Mac). Unter Linux: `cargo build -p uwunews-ffi --features bindgen`, dann `target/debug/uniffi-bindgen generate target/debug/libuwunews_ffi.so --no-format --language swift --out-dir …` und nur `UwUNewsCore.swift` übernehmen
 - `scripts/strings.py <roh> ios/UwUNews/Resources/Localizable.xcstrings` (Übersetzungen; neue Texte ins `EN`-Dict), `scripts/art.py` (Nyu-Sticker, App-Icon; braucht cairosvg)
 
