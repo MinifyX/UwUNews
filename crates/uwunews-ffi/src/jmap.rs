@@ -113,9 +113,9 @@ impl Client {
             })
             .map(String::from);
         Ok(Session {
-            api_url: absolute(url, &text("apiUrl")?),
-            upload_url: absolute(url, &text("uploadUrl")?),
-            download_url: absolute(url, &text("downloadUrl")?),
+            api_url: same_origin(url, &text("apiUrl")?)?,
+            upload_url: same_origin(url, &text("uploadUrl")?)?,
+            download_url: same_origin(url, &text("downloadUrl")?)?,
             account_id,
         })
     }
@@ -217,6 +217,23 @@ pub fn set_error(answer: &Value, field: &str, id: &str) -> Option<NewsError> {
     Some(method_error(kind, error))
 }
 
+/// `path` made absolute against the session URL `base`, accepted only on the same origin: the
+/// app password goes with every request to it. The account's server is https (sign-in checks
+/// that), so this also keeps it off plain http; only the Rust tests connect over http.
+fn same_origin(base: &str, path: &str) -> Result<String> {
+    let url = absolute(base, path);
+    let origin = |u: &str| {
+        reqwest::Url::parse(u)
+            .ok()
+            .map(|u| u.origin())
+            .filter(|o| o.is_tuple())
+    };
+    match (origin(base), origin(&url)) {
+        (Some(a), Some(b)) if a == b => Ok(url),
+        _ => Err(server("Session zeigt auf eine andere Adresse")),
+    }
+}
+
 /// `path` relative to the server of `base` (a session URL); absolute ones as they are.
 pub fn absolute(base: &str, path: &str) -> String {
     if !path.starts_with('/') || path.starts_with("//") {
@@ -225,5 +242,29 @@ pub fn absolute(base: &str, path: &str) -> String {
     match reqwest::Url::parse(base) {
         Ok(url) => format!("{}{path}", url.origin().ascii_serialization()),
         Err(_) => path.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_urls_stay_on_the_session_origin() {
+        let base = "https://mail.example.com/jmap/session";
+        assert_eq!(
+            same_origin(base, "/jmap/api").unwrap(),
+            "https://mail.example.com/jmap/api"
+        );
+        assert!(same_origin(base, "https://mail.example.com/jmap/upload/{accountId}/").is_ok());
+        for bad in [
+            "http://mail.example.com/jmap/api",
+            "https://internal.example.net/jmap/api",
+            "https://mail.example.com:8443/jmap/api",
+            "//internal.example.net/jmap/api",
+            "jmap/api",
+        ] {
+            assert!(same_origin(base, bad).is_err(), "{bad}");
+        }
     }
 }
