@@ -471,22 +471,6 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
-    typealias FfiType = UInt8
-    typealias SwiftType = UInt8
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt8 {
-        return try lift(readInt(&buf))
-    }
-
-    public static func write(_ value: UInt8, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
     typealias FfiType = UInt32
     typealias SwiftType = UInt32
@@ -609,21 +593,27 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 public protocol EngineProtocol: AnyObject, Sendable {
     
-    /**
-     * Adds the feed behind `input`, stores what it lists now (without
-     * announcing any of it) and puts it into the given collections.
-     */
-    func addSource(input: String, notify: Bool, collectionIds: [String]) throws  -> FeedSource
+    func account()  -> Account?
     
+    /**
+     * Subscribes to the feed at `url` and puts it into the given collections. Its items come
+     * with the server's next round, within a minute.
+     */
+    func addSource(url: String, notify: Bool, collectionIds: [String]) throws  -> FeedSource
+    
+    /**
+     * The article with its text: from the copy, else from the server (and kept).
+     */
     func article(key: String) throws  -> ArticleDetail?
     
     func articles(query: ArticleQuery) throws  -> [Article]
     
     /**
-     * Stops a refresh after the feeds already on their way.
-     * Also stops the next one if none is running yet.
+     * Looks the server up and registers the app; open `url` in a browser sheet that ends on
+     * `callback_scheme`, then hand its address to `finish_sign_in`. `server` may be left empty:
+     * then the domain of `address` is asked.
      */
-    func cancel() 
+    func beginSignIn(server: String, address: String) throws  -> SignIn
     
     func collections() throws  -> [FeedCollection]
     
@@ -633,104 +623,50 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     func deleteSource(id: String) throws 
     
-    /**
-     * Every source, those in a hand-picked collection inside its folder.
-     */
     func exportOpml() throws  -> String
     
     /**
-     * Adds every feed of an OPML file not followed yet, folders as
-     * collections. Says how many sources came in; nothing is fetched.
+     * Takes the browser's answer, makes the app password and loads News.
+     */
+    func finishSignIn(callbackUrl: String) throws  -> Status
+    
+    /**
+     * Subscribes to every feed of the file; returns how many are new.
      */
     func importOpml(data: Data) throws  -> UInt32
     
-    func markAllRead(scope: Scope) throws 
+    /**
+     * Marks what the scope lists as read; returns the ids it changed, to undo.
+     */
+    func markAllRead(scope: Scope) throws  -> [String]
     
     func orderCollections(ids: [String]) throws 
     
     /**
-     * Finds the feed behind an address (a feed, or a page that links one)
-     * and shows what it holds, without adding it.
+     * The feeds behind an address (a feed, a page, a bare host), without subscribing.
      */
-    func preview(input: String) throws  -> FeedPreview
+    func preview(input: String) throws  -> [FeedPreview]
     
     /**
-     * Forgets read, unstarred articles older than `keep_days`; says how many.
+     * Fetches the session, the sources and collections, and the items changed since last time.
      */
-    func prune(keepDays: UInt32) throws  -> UInt32
+    func refresh() throws  -> Status
     
-    /**
-     * Fetches every source, or the one given, and says what is new and
-     * which of it to announce. Failures land in the report and on the
-     * source, never as an error.
-     */
-    func refresh(sourceId: String?)  -> RefreshReport
-    
-    /**
-     * Creates the collection when its id is empty, otherwise changes it.
-     */
     func saveCollection(collection: FeedCollection) throws  -> FeedCollection
     
     func setRead(keys: [String], read: Bool) throws 
     
     func setStarred(key: String, starred: Bool) throws 
     
+    /**
+     * Forgets the account and the copy of its News. The app password stays valid until the
+     * person revokes it in the portal.
+     */
+    func signOut() throws 
+    
     func sources() throws  -> [FeedSource]
     
-    /**
-     * Renames a source (empty: back to the feed's own title) and switches
-     * its notifications.
-     */
     func updateSource(id: String, title: String, notify: Bool) throws 
-    
-    /**
-     * Withdraws the offered code: nobody can join with it any more.
-     */
-    func cancelPairing() throws 
-    
-    func connectLock(signIn: LockSignIn) throws  -> LockResult
-    
-    /**
-     * Makes a UwUSync account from a server's setup code; the recovery code
-     * comes back, to be written down.
-     */
-    func createSyncAccount(setupCode: String, password: String) throws  -> String
-    
-    /**
-     * Stops syncing; everything here stays.
-     */
-    func disconnectSync() throws 
-    
-    /**
-     * Joins a UwUSync account another device shows a code for: the pasted
-     * form, or the spoken one with the server's address.
-     */
-    func joinSync(code: String, serverUrl: String?, fingerprint: String?, password: String, flavor: AccountFlavor) throws 
-    
-    /**
-     * Opens a pairing for another device; then [`Self::wait_for_device`].
-     */
-    func offerPairing() throws  -> PairingCode
-    
-    func sendLockEmailCode(serverUrl: String, email: String, password: String) throws 
-    
-    /**
-     * One pass up and down. Not connected is an error; the app checks
-     * [`Self::sync_status`] first.
-     */
-    func syncNow() throws  -> SyncSummary
-    
-    func syncStatus() throws  -> SyncStatus
-    
-    /**
-     * The master password, when this device lost its vault key.
-     */
-    func unlockSync(password: String) throws 
-    
-    /**
-     * Waits for the device the last offer was for; its name comes back.
-     */
-    func waitForDevice(timeoutSecs: UInt32) throws  -> String
     
 }
 open class Engine: EngineProtocol, @unchecked Sendable {
@@ -773,8 +709,7 @@ open class Engine: EngineProtocol, @unchecked Sendable {
         return try! rustCall { uniffi_uwunews_ffi_fn_clone_engine(self.handle, $0) }
     }
     /**
-     * Opens (or makes) the database in `data_dir`. `device_name` is what
-     * other devices list this one as.
+     * Opens (or makes) the cache in `data_dir`. `device_name` names the app password.
      */
 public convenience init(dataDir: String, deviceName: String, secrets: SecretStore)throws  {
     let handle =
@@ -801,22 +736,34 @@ public convenience init(dataDir: String, deviceName: String, secrets: SecretStor
     
 
     
+open func account() -> Account?  {
+    return try!  FfiConverterOptionTypeAccount.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_uwunews_ffi_fn_method_engine_account(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
     /**
-     * Adds the feed behind `input`, stores what it lists now (without
-     * announcing any of it) and puts it into the given collections.
+     * Subscribes to the feed at `url` and puts it into the given collections. Its items come
+     * with the server's next round, within a minute.
      */
-open func addSource(input: String, notify: Bool, collectionIds: [String])throws  -> FeedSource  {
+open func addSource(url: String, notify: Bool, collectionIds: [String])throws  -> FeedSource  {
     return try  FfiConverterTypeFeedSource_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
     uniffi_uwunews_ffi_fn_method_engine_add_source(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(input),
+        FfiConverterString.lower(url),
         FfiConverterBool.lower(notify),
         FfiConverterSequenceString.lower(collectionIds),uniffiCallStatus
     )
 })
 }
     
+    /**
+     * The article with its text: from the copy, else from the server (and kept).
+     */
 open func article(key: String)throws  -> ArticleDetail?  {
     return try  FfiConverterOptionTypeArticleDetail.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
@@ -838,15 +785,19 @@ open func articles(query: ArticleQuery)throws  -> [Article]  {
 }
     
     /**
-     * Stops a refresh after the feeds already on their way.
-     * Also stops the next one if none is running yet.
+     * Looks the server up and registers the app; open `url` in a browser sheet that ends on
+     * `callback_scheme`, then hand its address to `finish_sign_in`. `server` may be left empty:
+     * then the domain of `address` is asked.
      */
-open func cancel()  {try! rustCall() {
+open func beginSignIn(server: String, address: String)throws  -> SignIn  {
+    return try  FfiConverterTypeSignIn_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_cancel(
-            self.uniffiCloneHandle(),uniffiCallStatus
+    uniffi_uwunews_ffi_fn_method_engine_begin_sign_in(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(server),
+        FfiConverterString.lower(address),uniffiCallStatus
     )
-}
+})
 }
     
 open func collections()throws  -> [FeedCollection]  {
@@ -885,9 +836,6 @@ open func deleteSource(id: String)throws   {try rustCallWithError(FfiConverterTy
 }
 }
     
-    /**
-     * Every source, those in a hand-picked collection inside its folder.
-     */
 open func exportOpml()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
@@ -898,8 +846,20 @@ open func exportOpml()throws  -> String  {
 }
     
     /**
-     * Adds every feed of an OPML file not followed yet, folders as
-     * collections. Says how many sources came in; nothing is fetched.
+     * Takes the browser's answer, makes the app password and loads News.
+     */
+open func finishSignIn(callbackUrl: String)throws  -> Status  {
+    return try  FfiConverterTypeStatus_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
+        uniffiCallStatus in
+    uniffi_uwunews_ffi_fn_method_engine_finish_sign_in(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(callbackUrl),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Subscribes to every feed of the file; returns how many are new.
      */
 open func importOpml(data: Data)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
@@ -911,13 +871,17 @@ open func importOpml(data: Data)throws  -> UInt32  {
 })
 }
     
-open func markAllRead(scope: Scope)throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
+    /**
+     * Marks what the scope lists as read; returns the ids it changed, to undo.
+     */
+open func markAllRead(scope: Scope)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
     uniffi_uwunews_ffi_fn_method_engine_mark_all_read(
             self.uniffiCloneHandle(),
         FfiConverterTypeScope_lower(scope),uniffiCallStatus
     )
-}
+})
 }
     
 open func orderCollections(ids: [String])throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
@@ -930,11 +894,10 @@ open func orderCollections(ids: [String])throws   {try rustCallWithError(FfiConv
 }
     
     /**
-     * Finds the feed behind an address (a feed, or a page that links one)
-     * and shows what it holds, without adding it.
+     * The feeds behind an address (a feed, a page, a bare host), without subscribing.
      */
-open func preview(input: String)throws  -> FeedPreview  {
-    return try  FfiConverterTypeFeedPreview_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
+open func preview(input: String)throws  -> [FeedPreview]  {
+    return try  FfiConverterSequenceTypeFeedPreview.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
     uniffi_uwunews_ffi_fn_method_engine_preview(
             self.uniffiCloneHandle(),
@@ -944,36 +907,17 @@ open func preview(input: String)throws  -> FeedPreview  {
 }
     
     /**
-     * Forgets read, unstarred articles older than `keep_days`; says how many.
+     * Fetches the session, the sources and collections, and the items changed since last time.
      */
-open func prune(keepDays: UInt32)throws  -> UInt32  {
-    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_prune(
-            self.uniffiCloneHandle(),
-        FfiConverterUInt32.lower(keepDays),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Fetches every source, or the one given, and says what is new and
-     * which of it to announce. Failures land in the report and on the
-     * source, never as an error.
-     */
-open func refresh(sourceId: String?) -> RefreshReport  {
-    return try!  FfiConverterTypeRefreshReport_lift(try! rustCall() {
+open func refresh()throws  -> Status  {
+    return try  FfiConverterTypeStatus_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
     uniffi_uwunews_ffi_fn_method_engine_refresh(
-            self.uniffiCloneHandle(),
-        FfiConverterOptionString.lower(sourceId),uniffiCallStatus
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
     
-    /**
-     * Creates the collection when its id is empty, otherwise changes it.
-     */
 open func saveCollection(collection: FeedCollection)throws  -> FeedCollection  {
     return try  FfiConverterTypeFeedCollection_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
@@ -1004,6 +948,18 @@ open func setStarred(key: String, starred: Bool)throws   {try rustCallWithError(
 }
 }
     
+    /**
+     * Forgets the account and the copy of its News. The app password stays valid until the
+     * person revokes it in the portal.
+     */
+open func signOut()throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
+        uniffiCallStatus in
+    uniffi_uwunews_ffi_fn_method_engine_sign_out(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
 open func sources()throws  -> [FeedSource]  {
     return try  FfiConverterSequenceTypeFeedSource.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
@@ -1013,10 +969,6 @@ open func sources()throws  -> [FeedSource]  {
 })
 }
     
-    /**
-     * Renames a source (empty: back to the feed's own title) and switches
-     * its notifications.
-     */
 open func updateSource(id: String, title: String, notify: Bool)throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
         uniffiCallStatus in
     uniffi_uwunews_ffi_fn_method_engine_update_source(
@@ -1026,140 +978,6 @@ open func updateSource(id: String, title: String, notify: Bool)throws   {try rus
         FfiConverterBool.lower(notify),uniffiCallStatus
     )
 }
-}
-    
-    /**
-     * Withdraws the offered code: nobody can join with it any more.
-     */
-open func cancelPairing()throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_cancel_pairing(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-}
-}
-    
-open func connectLock(signIn: LockSignIn)throws  -> LockResult  {
-    return try  FfiConverterTypeLockResult_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_connect_lock(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeLockSignIn_lower(signIn),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Makes a UwUSync account from a server's setup code; the recovery code
-     * comes back, to be written down.
-     */
-open func createSyncAccount(setupCode: String, password: String)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_create_sync_account(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(setupCode),
-        FfiConverterString.lower(password),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Stops syncing; everything here stays.
-     */
-open func disconnectSync()throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_disconnect_sync(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * Joins a UwUSync account another device shows a code for: the pasted
-     * form, or the spoken one with the server's address.
-     */
-open func joinSync(code: String, serverUrl: String?, fingerprint: String?, password: String, flavor: AccountFlavor)throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_join_sync(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(code),
-        FfiConverterOptionString.lower(serverUrl),
-        FfiConverterOptionString.lower(fingerprint),
-        FfiConverterString.lower(password),
-        FfiConverterTypeAccountFlavor_lower(flavor),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * Opens a pairing for another device; then [`Self::wait_for_device`].
-     */
-open func offerPairing()throws  -> PairingCode  {
-    return try  FfiConverterTypePairingCode_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_offer_pairing(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func sendLockEmailCode(serverUrl: String, email: String, password: String)throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_send_lock_email_code(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(serverUrl),
-        FfiConverterString.lower(email),
-        FfiConverterString.lower(password),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * One pass up and down. Not connected is an error; the app checks
-     * [`Self::sync_status`] first.
-     */
-open func syncNow()throws  -> SyncSummary  {
-    return try  FfiConverterTypeSyncSummary_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_sync_now(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func syncStatus()throws  -> SyncStatus  {
-    return try  FfiConverterTypeSyncStatus_lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_sync_status(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * The master password, when this device lost its vault key.
-     */
-open func unlockSync(password: String)throws   {try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_unlock_sync(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(password),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * Waits for the device the last offer was for; its name comes back.
-     */
-open func waitForDevice(timeoutSecs: UInt32)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNewsError_lift) {
-        uniffiCallStatus in
-    uniffi_uwunews_ffi_fn_method_engine_wait_for_device(
-            self.uniffiCloneHandle(),
-        FfiConverterUInt32.lower(timeoutSecs),uniffiCallStatus
-    )
-})
 }
     
 
@@ -1213,7 +1031,7 @@ public func FfiConverterTypeEngine_lower(_ value: Engine) -> UInt64 {
 
 
 /**
- * Where a key lives that must not sit in the database: the Keychain on iOS.
+ * Where the app password lives: the Keychain on iOS.
  */
 public protocol SecretStore: AnyObject, Sendable {
     
@@ -1225,7 +1043,7 @@ public protocol SecretStore: AnyObject, Sendable {
     
 }
 /**
- * Where a key lives that must not sit in the database: the Keychain on iOS.
+ * Where the app password lives: the Keychain on iOS.
  */
 open class SecretStoreImpl: SecretStore, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -1488,7 +1306,77 @@ public func FfiConverterTypeSecretStore_lower(_ value: SecretStore) -> UInt64 {
 
 
 
+/**
+ * Who is signed in where. The password is the app password, for the picture proxy.
+ */
+public struct Account: Equatable, Hashable {
+    /**
+     * `https://host[:port]`.
+     */
+    public var server: String
+    public var username: String
+    public var password: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `https://host[:port]`.
+         */server: String, username: String, password: String) {
+        self.server = server
+        self.username = username
+        self.password = password
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Account: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Account {
+        return
+            try Account(
+                server: FfiConverterString.read(from: &buf), 
+                username: FfiConverterString.read(from: &buf), 
+                password: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Account, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.server, into: &buf)
+        FfiConverterString.write(value.username, into: &buf)
+        FfiConverterString.write(value.password, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccount_lift(_ buf: RustBuffer) throws -> Account {
+    return try FfiConverterTypeAccount.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccount_lower(_ value: Account) -> RustBuffer {
+    return FfiConverterTypeAccount.lower(value)
+}
+
+
 public struct Article: Equatable, Hashable {
+    /**
+     * The server's item id.
+     */
     public var key: String
     public var sourceId: String
     public var sourceTitle: String
@@ -1499,18 +1387,28 @@ public struct Article: Equatable, Hashable {
     public var imageUrl: String?
     public var publishedAt: Int64?
     /**
-     * What lists sort by: the publication time, or when it was fetched.
+     * What lists sort by: the publication time, or when the server first saw it.
      */
     public var sortAt: Int64
     public var read: Bool
     public var starred: Bool
+    /**
+     * A newsletter: the mail it came as. UwUNews shows its summary only.
+     */
+    public var isNewsletter: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(key: String, sourceId: String, sourceTitle: String, title: String, summary: String, link: String?, author: String?, imageUrl: String?, publishedAt: Int64?, 
+    public init(
         /**
-         * What lists sort by: the publication time, or when it was fetched.
-         */sortAt: Int64, read: Bool, starred: Bool) {
+         * The server's item id.
+         */key: String, sourceId: String, sourceTitle: String, title: String, summary: String, link: String?, author: String?, imageUrl: String?, publishedAt: Int64?, 
+        /**
+         * What lists sort by: the publication time, or when the server first saw it.
+         */sortAt: Int64, read: Bool, starred: Bool, 
+        /**
+         * A newsletter: the mail it came as. UwUNews shows its summary only.
+         */isNewsletter: Bool) {
         self.key = key
         self.sourceId = sourceId
         self.sourceTitle = sourceTitle
@@ -1523,6 +1421,7 @@ public struct Article: Equatable, Hashable {
         self.sortAt = sortAt
         self.read = read
         self.starred = starred
+        self.isNewsletter = isNewsletter
     }
 
     
@@ -1552,7 +1451,8 @@ public struct FfiConverterTypeArticle: FfiConverterRustBuffer {
                 publishedAt: FfiConverterOptionInt64.read(from: &buf), 
                 sortAt: FfiConverterInt64.read(from: &buf), 
                 read: FfiConverterBool.read(from: &buf), 
-                starred: FfiConverterBool.read(from: &buf)
+                starred: FfiConverterBool.read(from: &buf), 
+                isNewsletter: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -1569,6 +1469,7 @@ public struct FfiConverterTypeArticle: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.sortAt, into: &buf)
         FfiConverterBool.write(value.read, into: &buf)
         FfiConverterBool.write(value.starred, into: &buf)
+        FfiConverterBool.write(value.isNewsletter, into: &buf)
     }
 }
 
@@ -1590,12 +1491,18 @@ public func FfiConverterTypeArticle_lower(_ value: Article) -> RustBuffer {
 
 public struct ArticleDetail: Equatable, Hashable {
     public var article: Article
+    /**
+     * Cleaned by the server; pictures go through its proxy (absolute addresses).
+     */
     public var contentHtml: String
     public var siteUrl: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(article: Article, contentHtml: String, siteUrl: String?) {
+    public init(article: Article, 
+        /**
+         * Cleaned by the server; pictures go through its proxy (absolute addresses).
+         */contentHtml: String, siteUrl: String?) {
         self.article = article
         self.contentHtml = contentHtml
         self.siteUrl = siteUrl
@@ -1652,8 +1559,7 @@ public struct ArticleQuery: Equatable, Hashable {
     public var search: String?
     public var limit: UInt32
     /**
-     * Only after this article in the order (older, or as old with a later
-     * key), to page on: its `sort_at` and key.
+     * Only after this article in the order: its `sort_at` and key.
      */
     public var before: Int64?
     public var beforeKey: String?
@@ -1662,8 +1568,7 @@ public struct ArticleQuery: Equatable, Hashable {
     // declare one manually.
     public init(scope: Scope, unreadOnly: Bool, search: String?, limit: UInt32, 
         /**
-         * Only after this article in the order (older, or as old with a later
-         * key), to page on: its `sort_at` and key.
+         * Only after this article in the order: its `sort_at` and key.
          */before: Int64?, beforeKey: String?) {
         self.scope = scope
         self.unreadOnly = unreadOnly
@@ -1882,27 +1787,20 @@ public func FfiConverterTypeFeedCollection_lower(_ value: FeedCollection) -> Rus
 }
 
 
+/**
+ * A feed found at an address.
+ */
 public struct FeedPreview: Equatable, Hashable {
     public var url: String
     public var title: String
     public var siteUrl: String?
-    public var itemCount: UInt32
-    /**
-     * The newest few titles.
-     */
-    public var latest: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(url: String, title: String, siteUrl: String?, itemCount: UInt32, 
-        /**
-         * The newest few titles.
-         */latest: [String]) {
+    public init(url: String, title: String, siteUrl: String?) {
         self.url = url
         self.title = title
         self.siteUrl = siteUrl
-        self.itemCount = itemCount
-        self.latest = latest
     }
 
     
@@ -1923,9 +1821,7 @@ public struct FfiConverterTypeFeedPreview: FfiConverterRustBuffer {
             try FeedPreview(
                 url: FfiConverterString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
-                siteUrl: FfiConverterOptionString.read(from: &buf), 
-                itemCount: FfiConverterUInt32.read(from: &buf), 
-                latest: FfiConverterSequenceString.read(from: &buf)
+                siteUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1933,8 +1829,6 @@ public struct FfiConverterTypeFeedPreview: FfiConverterRustBuffer {
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.siteUrl, into: &buf)
-        FfiConverterUInt32.write(value.itemCount, into: &buf)
-        FfiConverterSequenceString.write(value.latest, into: &buf)
     }
 }
 
@@ -1957,8 +1851,14 @@ public func FfiConverterTypeFeedPreview_lower(_ value: FeedPreview) -> RustBuffe
 public struct FeedSource: Equatable, Hashable {
     public var id: String
     public var title: String
+    /**
+     * Empty for a newsletter source.
+     */
     public var url: String
     public var siteUrl: String?
+    public var iconUrl: String?
+    public var folder: String?
+    public var isNewsletter: Bool
     public var notify: Bool
     public var unread: UInt32
     public var lastFetchedAt: Int64?
@@ -1966,11 +1866,17 @@ public struct FeedSource: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, url: String, siteUrl: String?, notify: Bool, unread: UInt32, lastFetchedAt: Int64?, lastError: String?) {
+    public init(id: String, title: String, 
+        /**
+         * Empty for a newsletter source.
+         */url: String, siteUrl: String?, iconUrl: String?, folder: String?, isNewsletter: Bool, notify: Bool, unread: UInt32, lastFetchedAt: Int64?, lastError: String?) {
         self.id = id
         self.title = title
         self.url = url
         self.siteUrl = siteUrl
+        self.iconUrl = iconUrl
+        self.folder = folder
+        self.isNewsletter = isNewsletter
         self.notify = notify
         self.unread = unread
         self.lastFetchedAt = lastFetchedAt
@@ -1997,6 +1903,9 @@ public struct FfiConverterTypeFeedSource: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 url: FfiConverterString.read(from: &buf), 
                 siteUrl: FfiConverterOptionString.read(from: &buf), 
+                iconUrl: FfiConverterOptionString.read(from: &buf), 
+                folder: FfiConverterOptionString.read(from: &buf), 
+                isNewsletter: FfiConverterBool.read(from: &buf), 
                 notify: FfiConverterBool.read(from: &buf), 
                 unread: FfiConverterUInt32.read(from: &buf), 
                 lastFetchedAt: FfiConverterOptionInt64.read(from: &buf), 
@@ -2009,6 +1918,9 @@ public struct FfiConverterTypeFeedSource: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterOptionString.write(value.siteUrl, into: &buf)
+        FfiConverterOptionString.write(value.iconUrl, into: &buf)
+        FfiConverterOptionString.write(value.folder, into: &buf)
+        FfiConverterBool.write(value.isNewsletter, into: &buf)
         FfiConverterBool.write(value.notify, into: &buf)
         FfiConverterUInt32.write(value.unread, into: &buf)
         FfiConverterOptionInt64.write(value.lastFetchedAt, into: &buf)
@@ -2032,118 +1944,18 @@ public func FfiConverterTypeFeedSource_lower(_ value: FeedSource) -> RustBuffer 
 }
 
 
-public struct LockSignIn: Equatable, Hashable {
-    public var serverUrl: String
-    public var email: String
-    public var password: String
-    /**
-     * The second step: the provider asked for and the code typed.
-     */
-    public var twoFactorProvider: UInt8?
-    public var twoFactorCode: String?
-    public var remember: Bool
-    /**
-     * After [`LockResult::SpaceChanged`]: the space to take, its id or
-     * `"new"`.
-     */
-    public var acceptSpace: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(serverUrl: String, email: String, password: String, 
-        /**
-         * The second step: the provider asked for and the code typed.
-         */twoFactorProvider: UInt8?, twoFactorCode: String?, remember: Bool, 
-        /**
-         * After [`LockResult::SpaceChanged`]: the space to take, its id or
-         * `"new"`.
-         */acceptSpace: String?) {
-        self.serverUrl = serverUrl
-        self.email = email
-        self.password = password
-        self.twoFactorProvider = twoFactorProvider
-        self.twoFactorCode = twoFactorCode
-        self.remember = remember
-        self.acceptSpace = acceptSpace
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension LockSignIn: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeLockSignIn: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LockSignIn {
-        return
-            try LockSignIn(
-                serverUrl: FfiConverterString.read(from: &buf), 
-                email: FfiConverterString.read(from: &buf), 
-                password: FfiConverterString.read(from: &buf), 
-                twoFactorProvider: FfiConverterOptionUInt8.read(from: &buf), 
-                twoFactorCode: FfiConverterOptionString.read(from: &buf), 
-                remember: FfiConverterBool.read(from: &buf), 
-                acceptSpace: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: LockSignIn, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.serverUrl, into: &buf)
-        FfiConverterString.write(value.email, into: &buf)
-        FfiConverterString.write(value.password, into: &buf)
-        FfiConverterOptionUInt8.write(value.twoFactorProvider, into: &buf)
-        FfiConverterOptionString.write(value.twoFactorCode, into: &buf)
-        FfiConverterBool.write(value.remember, into: &buf)
-        FfiConverterOptionString.write(value.acceptSpace, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeLockSignIn_lift(_ buf: RustBuffer) throws -> LockSignIn {
-    return try FfiConverterTypeLockSignIn.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeLockSignIn_lower(_ value: LockSignIn) -> RustBuffer {
-    return FfiConverterTypeLockSignIn.lower(value)
-}
-
-
 /**
- * One new article worth a notification.
+ * Where the browser goes for the sign-in, and the scheme it comes back on.
  */
-public struct Notice: Equatable, Hashable {
-    public var key: String
-    public var title: String
-    public var sourceId: String
-    public var sourceTitle: String
-    /**
-     * The collection that asked for it, when the source itself is quiet.
-     */
-    public var collectionName: String?
+public struct SignIn: Equatable, Hashable {
+    public var url: String
+    public var callbackScheme: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(key: String, title: String, sourceId: String, sourceTitle: String, 
-        /**
-         * The collection that asked for it, when the source itself is quiet.
-         */collectionName: String?) {
-        self.key = key
-        self.title = title
-        self.sourceId = sourceId
-        self.sourceTitle = sourceTitle
-        self.collectionName = collectionName
+    public init(url: String, callbackScheme: String) {
+        self.url = url
+        self.callbackScheme = callbackScheme
     }
 
     
@@ -2152,30 +1964,24 @@ public struct Notice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Notice: Sendable {}
+extension SignIn: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeNotice: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Notice {
+public struct FfiConverterTypeSignIn: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignIn {
         return
-            try Notice(
-                key: FfiConverterString.read(from: &buf), 
-                title: FfiConverterString.read(from: &buf), 
-                sourceId: FfiConverterString.read(from: &buf), 
-                sourceTitle: FfiConverterString.read(from: &buf), 
-                collectionName: FfiConverterOptionString.read(from: &buf)
+            try SignIn(
+                url: FfiConverterString.read(from: &buf), 
+                callbackScheme: FfiConverterString.read(from: &buf)
         )
     }
 
-    public static func write(_ value: Notice, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.key, into: &buf)
-        FfiConverterString.write(value.title, into: &buf)
-        FfiConverterString.write(value.sourceId, into: &buf)
-        FfiConverterString.write(value.sourceTitle, into: &buf)
-        FfiConverterOptionString.write(value.collectionName, into: &buf)
+    public static func write(_ value: SignIn, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.callbackScheme, into: &buf)
     }
 }
 
@@ -2183,517 +1989,16 @@ public struct FfiConverterTypeNotice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeNotice_lift(_ buf: RustBuffer) throws -> Notice {
-    return try FfiConverterTypeNotice.lift(buf)
+public func FfiConverterTypeSignIn_lift(_ buf: RustBuffer) throws -> SignIn {
+    return try FfiConverterTypeSignIn.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeNotice_lower(_ value: Notice) -> RustBuffer {
-    return FfiConverterTypeNotice.lower(value)
+public func FfiConverterTypeSignIn_lower(_ value: SignIn) -> RustBuffer {
+    return FfiConverterTypeSignIn.lower(value)
 }
-
-
-public struct PairingCode: Equatable, Hashable {
-    /**
-     * The id and three words, to read out.
-     */
-    public var spoken: String
-    /**
-     * One string with everything, to paste.
-     */
-    public var pasteable: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(
-        /**
-         * The id and three words, to read out.
-         */spoken: String, 
-        /**
-         * One string with everything, to paste.
-         */pasteable: String) {
-        self.spoken = spoken
-        self.pasteable = pasteable
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension PairingCode: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypePairingCode: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairingCode {
-        return
-            try PairingCode(
-                spoken: FfiConverterString.read(from: &buf), 
-                pasteable: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: PairingCode, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.spoken, into: &buf)
-        FfiConverterString.write(value.pasteable, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePairingCode_lift(_ buf: RustBuffer) throws -> PairingCode {
-    return try FfiConverterTypePairingCode.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypePairingCode_lower(_ value: PairingCode) -> RustBuffer {
-    return FfiConverterTypePairingCode.lower(value)
-}
-
-
-public struct RefreshReport: Equatable, Hashable {
-    public var checked: UInt32
-    public var newArticles: UInt32
-    public var failed: UInt32
-    public var errors: [String]
-    public var notices: [Notice]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(checked: UInt32, newArticles: UInt32, failed: UInt32, errors: [String], notices: [Notice]) {
-        self.checked = checked
-        self.newArticles = newArticles
-        self.failed = failed
-        self.errors = errors
-        self.notices = notices
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension RefreshReport: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeRefreshReport: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RefreshReport {
-        return
-            try RefreshReport(
-                checked: FfiConverterUInt32.read(from: &buf), 
-                newArticles: FfiConverterUInt32.read(from: &buf), 
-                failed: FfiConverterUInt32.read(from: &buf), 
-                errors: FfiConverterSequenceString.read(from: &buf), 
-                notices: FfiConverterSequenceTypeNotice.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: RefreshReport, into buf: inout [UInt8]) {
-        FfiConverterUInt32.write(value.checked, into: &buf)
-        FfiConverterUInt32.write(value.newArticles, into: &buf)
-        FfiConverterUInt32.write(value.failed, into: &buf)
-        FfiConverterSequenceString.write(value.errors, into: &buf)
-        FfiConverterSequenceTypeNotice.write(value.notices, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeRefreshReport_lift(_ buf: RustBuffer) throws -> RefreshReport {
-    return try FfiConverterTypeRefreshReport.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeRefreshReport_lower(_ value: RefreshReport) -> RustBuffer {
-    return FfiConverterTypeRefreshReport.lower(value)
-}
-
-
-public struct SyncStatus: Equatable, Hashable {
-    public var backend: SyncBackend
-    public var vault: VaultState
-    /**
-     * Local changes waiting to go up.
-     */
-    public var pending: UInt32
-    public var lastSyncAt: Int64?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(backend: SyncBackend, vault: VaultState, 
-        /**
-         * Local changes waiting to go up.
-         */pending: UInt32, lastSyncAt: Int64?) {
-        self.backend = backend
-        self.vault = vault
-        self.pending = pending
-        self.lastSyncAt = lastSyncAt
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension SyncStatus: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSyncStatus: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncStatus {
-        return
-            try SyncStatus(
-                backend: FfiConverterTypeSyncBackend.read(from: &buf), 
-                vault: FfiConverterTypeVaultState.read(from: &buf), 
-                pending: FfiConverterUInt32.read(from: &buf), 
-                lastSyncAt: FfiConverterOptionInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SyncStatus, into buf: inout [UInt8]) {
-        FfiConverterTypeSyncBackend.write(value.backend, into: &buf)
-        FfiConverterTypeVaultState.write(value.vault, into: &buf)
-        FfiConverterUInt32.write(value.pending, into: &buf)
-        FfiConverterOptionInt64.write(value.lastSyncAt, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSyncStatus_lift(_ buf: RustBuffer) throws -> SyncStatus {
-    return try FfiConverterTypeSyncStatus.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSyncStatus_lower(_ value: SyncStatus) -> RustBuffer {
-    return FfiConverterTypeSyncStatus.lower(value)
-}
-
-
-public struct SyncSummary: Equatable, Hashable {
-    public var pushed: UInt32
-    public var pulled: UInt32
-    public var conflicts: UInt32
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(pushed: UInt32, pulled: UInt32, conflicts: UInt32) {
-        self.pushed = pushed
-        self.pulled = pulled
-        self.conflicts = conflicts
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension SyncSummary: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSyncSummary: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncSummary {
-        return
-            try SyncSummary(
-                pushed: FfiConverterUInt32.read(from: &buf), 
-                pulled: FfiConverterUInt32.read(from: &buf), 
-                conflicts: FfiConverterUInt32.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SyncSummary, into buf: inout [UInt8]) {
-        FfiConverterUInt32.write(value.pushed, into: &buf)
-        FfiConverterUInt32.write(value.pulled, into: &buf)
-        FfiConverterUInt32.write(value.conflicts, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSyncSummary_lift(_ buf: RustBuffer) throws -> SyncSummary {
-    return try FfiConverterTypeSyncSummary.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSyncSummary_lower(_ value: SyncSummary) -> RustBuffer {
-    return FfiConverterTypeSyncSummary.lower(value)
-}
-
-
-public struct TwoFactorOption: Equatable, Hashable {
-    public var provider: UInt8
-    /**
-     * `authenticator`, `email`, `yubikey`, `duo`, `webauthn`, …
-     */
-    public var kind: String
-    /**
-     * Whether a code typed here can do it.
-     */
-    public var supported: Bool
-    /**
-     * For email codes: where the code goes, masked.
-     */
-    public var hint: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(provider: UInt8, 
-        /**
-         * `authenticator`, `email`, `yubikey`, `duo`, `webauthn`, …
-         */kind: String, 
-        /**
-         * Whether a code typed here can do it.
-         */supported: Bool, 
-        /**
-         * For email codes: where the code goes, masked.
-         */hint: String?) {
-        self.provider = provider
-        self.kind = kind
-        self.supported = supported
-        self.hint = hint
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension TwoFactorOption: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeTwoFactorOption: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TwoFactorOption {
-        return
-            try TwoFactorOption(
-                provider: FfiConverterUInt8.read(from: &buf), 
-                kind: FfiConverterString.read(from: &buf), 
-                supported: FfiConverterBool.read(from: &buf), 
-                hint: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: TwoFactorOption, into buf: inout [UInt8]) {
-        FfiConverterUInt8.write(value.provider, into: &buf)
-        FfiConverterString.write(value.kind, into: &buf)
-        FfiConverterBool.write(value.supported, into: &buf)
-        FfiConverterOptionString.write(value.hint, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeTwoFactorOption_lift(_ buf: RustBuffer) throws -> TwoFactorOption {
-    return try FfiConverterTypeTwoFactorOption.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeTwoFactorOption_lower(_ value: TwoFactorOption) -> RustBuffer {
-    return FfiConverterTypeTwoFactorOption.lower(value)
-}
-
-
-/**
- * The app that made a UwUSync account; its keys are derived its way.
- */
-
-public enum AccountFlavor: Equatable, Hashable {
-    
-    /**
-     * UwUNews or UwUSSH.
-     */
-    case ssh
-    /**
-     * UwURDP.
-     */
-    case rdp
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension AccountFlavor: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAccountFlavor: FfiConverterRustBuffer {
-    typealias SwiftType = AccountFlavor
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountFlavor {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .ssh
-        
-        case 2: return .rdp
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: AccountFlavor, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .ssh:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .rdp:
-            writeInt(&buf, Int32(2))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAccountFlavor_lift(_ buf: RustBuffer) throws -> AccountFlavor {
-    return try FfiConverterTypeAccountFlavor.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAccountFlavor_lower(_ value: AccountFlavor) -> RustBuffer {
-    return FfiConverterTypeAccountFlavor.lower(value)
-}
-
-
-
-
-public enum LockResult: Equatable, Hashable {
-    
-    case signedIn(madeSpace: Bool
-    )
-    case twoFactor(options: [TwoFactorOption], message: String?
-    )
-    /**
-     * The account's space is not the one used here before: ask, then sign
-     * in again with `accept_space`.
-     */
-    case spaceChanged(was: String, now: String?
-    )
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension LockResult: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeLockResult: FfiConverterRustBuffer {
-    typealias SwiftType = LockResult
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LockResult {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .signedIn(madeSpace: try FfiConverterBool.read(from: &buf)
-        )
-        
-        case 2: return .twoFactor(options: try FfiConverterSequenceTypeTwoFactorOption.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
-        )
-        
-        case 3: return .spaceChanged(was: try FfiConverterString.read(from: &buf), now: try FfiConverterOptionString.read(from: &buf)
-        )
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: LockResult, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case let .signedIn(madeSpace):
-            writeInt(&buf, Int32(1))
-            FfiConverterBool.write(madeSpace, into: &buf)
-            
-        
-        case let .twoFactor(options,message):
-            writeInt(&buf, Int32(2))
-            FfiConverterSequenceTypeTwoFactorOption.write(options, into: &buf)
-            FfiConverterOptionString.write(message, into: &buf)
-            
-        
-        case let .spaceChanged(was,now):
-            writeInt(&buf, Int32(3))
-            FfiConverterString.write(was, into: &buf)
-            FfiConverterOptionString.write(now, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeLockResult_lift(_ buf: RustBuffer) throws -> LockResult {
-    return try FfiConverterTypeLockResult.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeLockResult_lower(_ value: LockResult) -> RustBuffer {
-    return FfiConverterTypeLockResult.lower(value)
-}
-
 
 
 public 
@@ -2709,8 +2014,17 @@ enum NewsError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     )
     case Storage(message: String
     )
-    case Sync(message: String
+    case Server(message: String
     )
+    case SignIn(message: String
+    )
+    /**
+     * The server no longer takes the app password, or nobody is signed in.
+     */
+    case SignedOut(message: String
+    )
+    case NotEnabled
+    case Cancelled
 
     
 
@@ -2752,9 +2066,17 @@ public struct FfiConverterTypeNewsError: FfiConverterRustBuffer {
         case 4: return .Storage(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 5: return .Sync(
+        case 5: return .Server(
             message: try FfiConverterString.read(from: &buf)
             )
+        case 6: return .SignIn(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 7: return .SignedOut(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 8: return .NotEnabled
+        case 9: return .Cancelled
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -2787,10 +2109,28 @@ public struct FfiConverterTypeNewsError: FfiConverterRustBuffer {
             FfiConverterString.write(message, into: &buf)
             
         
-        case let .Sync(message):
+        case let .Server(message):
             writeInt(&buf, Int32(5))
             FfiConverterString.write(message, into: &buf)
             
+        
+        case let .SignIn(message):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .SignedOut(message):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case .NotEnabled:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .Cancelled:
+            writeInt(&buf, Int32(9))
+        
         }
     }
 }
@@ -2911,16 +2251,14 @@ public func FfiConverterTypeScope_lower(_ value: Scope) -> RustBuffer {
 
 
 
-public enum SyncBackend: Equatable, Hashable {
+public enum Status: Equatable, Hashable {
     
+    case signedOut
     /**
-     * Not syncing.
+     * Signed in, but the admin has News switched off.
      */
-    case off
-    case uwuSync(serverUrl: String, accountId: String
-    )
-    case uwuLock(serverUrl: String, email: String, signedIn: Bool
-    )
+    case notEnabled
+    case ready
 
 
 
@@ -2929,122 +2267,42 @@ public enum SyncBackend: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension SyncBackend: Sendable {}
+extension Status: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeSyncBackend: FfiConverterRustBuffer {
-    typealias SwiftType = SyncBackend
+public struct FfiConverterTypeStatus: FfiConverterRustBuffer {
+    typealias SwiftType = Status
 
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncBackend {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Status {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .off
+        case 1: return .signedOut
         
-        case 2: return .uwuSync(serverUrl: try FfiConverterString.read(from: &buf), accountId: try FfiConverterString.read(from: &buf)
-        )
+        case 2: return .notEnabled
         
-        case 3: return .uwuLock(serverUrl: try FfiConverterString.read(from: &buf), email: try FfiConverterString.read(from: &buf), signedIn: try FfiConverterBool.read(from: &buf)
-        )
+        case 3: return .ready
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
 
-    public static func write(_ value: SyncBackend, into buf: inout [UInt8]) {
+    public static func write(_ value: Status, into buf: inout [UInt8]) {
         switch value {
         
         
-        case .off:
+        case .signedOut:
             writeInt(&buf, Int32(1))
         
         
-        case let .uwuSync(serverUrl,accountId):
-            writeInt(&buf, Int32(2))
-            FfiConverterString.write(serverUrl, into: &buf)
-            FfiConverterString.write(accountId, into: &buf)
-            
-        
-        case let .uwuLock(serverUrl,email,signedIn):
-            writeInt(&buf, Int32(3))
-            FfiConverterString.write(serverUrl, into: &buf)
-            FfiConverterString.write(email, into: &buf)
-            FfiConverterBool.write(signedIn, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSyncBackend_lift(_ buf: RustBuffer) throws -> SyncBackend {
-    return try FfiConverterTypeSyncBackend.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSyncBackend_lower(_ value: SyncBackend) -> RustBuffer {
-    return FfiConverterTypeSyncBackend.lower(value)
-}
-
-
-
-
-public enum VaultState: Equatable, Hashable {
-    
-    case absent
-    case locked
-    case unlocked
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension VaultState: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeVaultState: FfiConverterRustBuffer {
-    typealias SwiftType = VaultState
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VaultState {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .absent
-        
-        case 2: return .locked
-        
-        case 3: return .unlocked
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: VaultState, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .absent:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .locked:
+        case .notEnabled:
             writeInt(&buf, Int32(2))
         
         
-        case .unlocked:
+        case .ready:
             writeInt(&buf, Int32(3))
         
         }
@@ -3055,41 +2313,17 @@ public struct FfiConverterTypeVaultState: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeVaultState_lift(_ buf: RustBuffer) throws -> VaultState {
-    return try FfiConverterTypeVaultState.lift(buf)
+public func FfiConverterTypeStatus_lift(_ buf: RustBuffer) throws -> Status {
+    return try FfiConverterTypeStatus.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeVaultState_lower(_ value: VaultState) -> RustBuffer {
-    return FfiConverterTypeVaultState.lower(value)
+public func FfiConverterTypeStatus_lower(_ value: Status) -> RustBuffer {
+    return FfiConverterTypeStatus.lower(value)
 }
 
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterOptionUInt8: FfiConverterRustBuffer {
-    typealias SwiftType = UInt8?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterUInt8.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterUInt8.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -3158,6 +2392,30 @@ fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAccount: FfiConverterRustBuffer {
+    typealias SwiftType = Account?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAccount.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAccount.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -3265,6 +2523,31 @@ fileprivate struct FfiConverterSequenceTypeFeedCollection: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFeedPreview: FfiConverterRustBuffer {
+    typealias SwiftType = [FeedPreview]
+
+    public static func write(_ value: [FeedPreview], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFeedPreview.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FeedPreview] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FeedPreview]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFeedPreview.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFeedSource: FfiConverterRustBuffer {
     typealias SwiftType = [FeedSource]
 
@@ -3287,56 +2570,6 @@ fileprivate struct FfiConverterSequenceTypeFeedSource: FfiConverterRustBuffer {
     }
 }
 
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeNotice: FfiConverterRustBuffer {
-    typealias SwiftType = [Notice]
-
-    public static func write(_ value: [Notice], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeNotice.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Notice] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [Notice]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeNotice.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeTwoFactorOption: FfiConverterRustBuffer {
-    typealias SwiftType = [TwoFactorOption]
-
-    public static func write(_ value: [TwoFactorOption], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeTwoFactorOption.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TwoFactorOption] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [TwoFactorOption]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeTwoFactorOption.read(from: &buf))
-        }
-        return seq
-    }
-}
-
 private enum InitializationResult {
     case ok
     case contractVersionMismatch
@@ -3352,16 +2585,19 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_add_source() != 11738) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_account() != 51547) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_article() != 38896) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_add_source() != 61260) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uwunews_ffi_checksum_method_engine_article() != 29596) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uwunews_ffi_checksum_method_engine_articles() != 63823) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_cancel() != 39982) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_begin_sign_in() != 56749) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uwunews_ffi_checksum_method_engine_collections() != 8345) {
@@ -3376,28 +2612,28 @@ private let initializationResult: InitializationResult = {
     if (uniffi_uwunews_ffi_checksum_method_engine_delete_source() != 57124) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_export_opml() != 60576) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_export_opml() != 13768) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_import_opml() != 17951) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_finish_sign_in() != 2575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_mark_all_read() != 49369) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_import_opml() != 60807) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_uwunews_ffi_checksum_method_engine_mark_all_read() != 44390) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uwunews_ffi_checksum_method_engine_order_collections() != 20991) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_preview() != 22207) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_preview() != 44775) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_prune() != 26852) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_refresh() != 35471) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_refresh() != 63390) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_save_collection() != 58759) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_save_collection() != 57788) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uwunews_ffi_checksum_method_engine_set_read() != 46969) {
@@ -3406,43 +2642,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_uwunews_ffi_checksum_method_engine_set_starred() != 10869) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_uwunews_ffi_checksum_method_engine_sign_out() != 51827) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_uwunews_ffi_checksum_method_engine_sources() != 41918) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_method_engine_update_source() != 4523) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_cancel_pairing() != 36469) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_connect_lock() != 23912) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_create_sync_account() != 59619) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_disconnect_sync() != 18891) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_join_sync() != 39274) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_offer_pairing() != 39748) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_send_lock_email_code() != 44880) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_sync_now() != 49666) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_sync_status() != 42768) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_unlock_sync() != 60526) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_uwunews_ffi_checksum_method_engine_wait_for_device() != 15667) {
+    if (uniffi_uwunews_ffi_checksum_method_engine_update_source() != 31344) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_uwunews_ffi_checksum_method_secretstore_get() != 42198) {
@@ -3454,7 +2660,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_uwunews_ffi_checksum_method_secretstore_delete() != 7328) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_uwunews_ffi_checksum_constructor_engine_new() != 9707) {
+    if (uniffi_uwunews_ffi_checksum_constructor_engine_new() != 62826) {
         return InitializationResult.apiChecksumMismatch
     }
 

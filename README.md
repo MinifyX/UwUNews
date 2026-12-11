@@ -2,21 +2,18 @@
 
 <img src="docs/icon.svg" width="96" align="right" alt="">
 
-Der RSS- und Atom-Reader der UwUSuite. Quellen sammeln, zu Sammlungen und
-Filter-Feeds bündeln und eine Mitteilung bekommen, wenn etwas Neues erscheint,
-pro Quelle und pro Sammlung an- oder abschaltbar. Quellen, Sammlungen und was
-gelesen oder gemerkt ist, lassen sich Ende-zu-Ende-verschlüsselt über einen
-UwUSync- oder UwULock-Server abgleichen.
+Die iOS-App zu **News in UwUMail**: Quellen, Sammlungen und Filter-Feeds lesen.
+Die Feeds holt dein UwUMail-Server, einmal für alle Geräte; gelesen und gemerkt
+sind in UwUNews, im Webmail und in der UwUMail-App gleich. Angemeldet wird wie im
+UwUMail-Client mit „Mit UwUMail anmelden“, danach hält UwUNews nur ein
+App-Passwort. Ist News auf dem Server aus, sagt die App das.
 
-Zuerst für iOS 26 (SwiftUI, Liquid Glass); der Kern ist Rust und kommt später
-auch in eine Windows-App.
+iOS 26 (SwiftUI, Liquid Glass) mit einem kleinen Rust-Kern.
 
 | Wo | Was |
 |---|---|
 | [`docs/plan.md`](docs/plan.md) | Plan, Datenmodell, Meilensteine |
-| `crates/uwunews-feed` | Abrufen, RSS/Atom/JSON Feed parsen, Filterregeln, OPML, Feed-Erkennung |
-| `crates/uwunews-proto`, `-vault`, `-store`, `-sync` | Sync-Format, Verschlüsselung, SQLite, UwUSync/UwULock |
-| `crates/uwunews-ffi` | die `Engine` für Swift (UniFFI) |
+| `crates/uwunews-ffi` | die `Engine` für Swift (UniFFI): Anmeldung, JMAP, SQLite-Kopie |
 | `bindings/swift` | Swift-Paket `UwUNewsCore` um das XCFramework |
 | `ios/` | die App (XcodeGen) |
 

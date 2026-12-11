@@ -64,7 +64,7 @@ struct ArticleListView: View {
         .listStyle(.plain)
         .canvasBackground()
         .navigationTitle(title)
-        .refreshable { await model.refresh(source: sourceId) }
+        .refreshable { await model.refresh() }
         .overlay {
             if loaded, articles.isEmpty {
                 EmptyState(

@@ -1,8 +1,10 @@
-//! The engine as the app drives it, against feeds served from this process.
+//! The engine against a small fake UwUMail server on 127.0.0.1: just enough JMAP
+//! (`urn:uwumail:jmap:news`) to load, change and mark items.
 
 use parking_lot::Mutex;
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use uwunews_ffi::*;
@@ -22,214 +24,430 @@ impl SecretStore for Secrets {
     }
 }
 
-/// Serves `/a.xml`, `/b.xml`, … from a map the test changes as it goes.
-struct Feeds {
-    base: String,
-    bodies: Arc<Mutex<HashMap<String, String>>>,
+#[derive(Default)]
+struct World {
+    enabled: bool,
+    /// id → item JSON.
+    items: Vec<Value>,
+    /// Changes in order: (state after, id, destroyed).
+    log: Vec<(u64, String, bool)>,
+    state: u64,
+    calls: Vec<String>,
+    collection_members: Vec<String>,
 }
 
-impl Feeds {
-    fn start() -> Self {
+impl World {
+    fn touch(&mut self, id: &str, destroyed: bool) {
+        self.state += 1;
+        self.log.push((self.state, id.into(), destroyed));
+    }
+
+    fn add_item(&mut self, id: &str, title: &str, date: &str) {
+        self.items.push(json!({
+            "id": id, "sourceId": "ns1", "emailId": null, "title": title, "link": null,
+            "author": null, "publishedAt": date, "receivedAt": date, "summary": format!("Über {title}"),
+            "imageUrl": "/jmap/image/a1?url=https%3A%2F%2Fcats.example.com%2Fa.png",
+            "isRead": false, "isStarred": false,
+            "contentHtml": "<p>Text <img src=\"/jmap/image/a1?url=x\"></p>", "fullTextHtml": null,
+        }));
+        self.touch(id, false);
+    }
+
+    fn answer(&mut self, name: &str, args: &Value, earlier: &[(String, Value)]) -> (String, Value) {
+        self.calls.push(name.to_string());
+        if !self.enabled {
+            return (
+                "error".into(),
+                json!({ "type": "accountNotSupportedByMethod" }),
+            );
+        }
+        let state = self.state.to_string();
+        let answer = match name {
+            "NewsSource/get" => json!({ "accountId": "a1", "state": state, "list": [{
+                "id": "ns1", "kind": "feed", "url": "https://cats.example.com/rss.xml", "title": null,
+                "feedTitle": "Katzen", "siteUrl": "https://cats.example.com/", "iconUrl": null,
+                "notify": true, "position": 0, "folder": "Tiere", "lastFetchAt": "2026-12-11T10:00:00Z",
+                "lastError": null, "failures": 0 }] }),
+            "NewsCollection/get" => json!({ "accountId": "a1", "state": state, "list": [{
+                "id": "nc1", "name": "Wichtig", "symbol": "star", "color": "pink", "sourceIds": null,
+                "rules": { "any": ["wichtig"], "all": [], "exclude": [], "searchIn": "title" },
+                "notify": false, "position": 0 }] }),
+            "NewsItem/query" => {
+                let ids: Vec<String> = if args.pointer("/filter/collectionId").is_some() {
+                    self.collection_members.clone()
+                } else {
+                    self.items
+                        .iter()
+                        .map(|i| i["id"].as_str().unwrap().to_string())
+                        .collect()
+                };
+                let position = args["position"].as_u64().unwrap_or(0) as usize;
+                let limit = args["limit"].as_u64().unwrap_or(500) as usize;
+                let page: Vec<_> = ids.into_iter().skip(position).take(limit).collect();
+                json!({ "accountId": "a1", "ids": page, "position": position })
+            }
+            "NewsItem/get" => {
+                let ids = match args.get("#ids") {
+                    Some(r) => {
+                        let of = r["resultOf"].as_str().unwrap();
+                        earlier.iter().find(|(tag, _)| tag == of).unwrap().1["ids"].clone()
+                    }
+                    None => args["ids"].clone(),
+                };
+                let wanted: Vec<&str> = ids
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let list: Vec<Value> = self
+                    .items
+                    .iter()
+                    .filter(|i| wanted.contains(&i["id"].as_str().unwrap()))
+                    .cloned()
+                    .collect();
+                json!({ "accountId": "a1", "state": state, "list": list })
+            }
+            "NewsItem/changes" => {
+                let since: u64 = args["sinceState"].as_str().unwrap().parse().unwrap();
+                let mut created = Vec::new();
+                let mut destroyed = Vec::new();
+                for (at, id, gone) in &self.log {
+                    if *at > since {
+                        if *gone {
+                            destroyed.push(id.clone())
+                        } else {
+                            created.push(id.clone())
+                        }
+                    }
+                }
+                json!({ "accountId": "a1", "oldState": since.to_string(), "newState": state,
+                        "hasMoreChanges": false, "created": [], "updated": created, "destroyed": destroyed })
+            }
+            "NewsItem/set" => {
+                let mut updated = serde_json::Map::new();
+                for (id, patch) in args["update"].as_object().unwrap() {
+                    if let Some(item) = self.items.iter_mut().find(|i| i["id"] == id.as_str()) {
+                        for (k, v) in patch.as_object().unwrap() {
+                            item[k] = v.clone();
+                        }
+                        updated.insert(id.clone(), Value::Null);
+                    }
+                }
+                for id in updated.keys() {
+                    self.touch(id, false);
+                }
+                json!({ "accountId": "a1", "newState": self.state.to_string(), "updated": updated })
+            }
+            "NewsItem/markAllRead" => {
+                let mut marked = Vec::new();
+                for item in self.items.iter_mut().filter(|i| i["isRead"] == false) {
+                    item["isRead"] = json!(true);
+                    marked.push(item["id"].as_str().unwrap().to_string());
+                }
+                for id in &marked {
+                    self.touch(id, false);
+                }
+                json!({ "accountId": "a1", "markedIds": marked })
+            }
+            _ => return ("error".into(), json!({ "type": "unknownMethod" })),
+        };
+        (name.into(), answer)
+    }
+}
+
+struct Server {
+    base: String,
+    world: Arc<Mutex<World>>,
+}
+
+const AUTH: &str = "Basic bWluaUBleGFtcGxlLmNvbTpzZWNyZXQ="; // mini@example.com:secret
+
+impl Server {
+    fn start(enabled: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let bodies: Arc<Mutex<HashMap<String, String>>> = Arc::default();
-        let served = bodies.clone();
+        let world = Arc::new(Mutex::new(World {
+            enabled,
+            ..World::default()
+        }));
+        let shared = world.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]);
-                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let answer = match served.lock().get(&path) {
-                    Some(body) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    ),
-                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-                };
-                let _ = stream.write_all(answer.as_bytes());
+                let Ok(stream) = stream else { continue };
+                let world = shared.clone();
+                std::thread::spawn(move || serve(stream, &world));
             }
         });
-        Self { base, bodies }
-    }
-
-    fn serve(&self, path: &str, title: &str, items: &[&str]) -> String {
-        let items: String = items
-            .iter()
-            .map(|t| {
-                format!(
-                    "<item><title>{t}</title><guid>{t}</guid><link>https://news.example/{}</link>\
-                     <description>About {t}</description></item>",
-                    t.replace(' ', "-")
-                )
-            })
-            .collect();
-        let body = format!(
-            "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>{title}</title>\
-             <link>https://news.example/</link>{items}</channel></rss>"
-        );
-        self.bodies.lock().insert(path.into(), body);
-        format!("{}{path}", self.base)
+        Self { base, world }
     }
 }
 
-fn engine(dir: &std::path::Path) -> Arc<Engine> {
-    Engine::new(
-        dir.to_string_lossy().into(),
-        "Test".into(),
-        Arc::new(Secrets::default()),
-    )
-    .unwrap()
+fn serve(stream: std::net::TcpStream, world: &Mutex<World>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let (mut length, mut auth) = (0usize, String::new());
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).unwrap();
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':').unwrap();
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse().unwrap(),
+            "authorization" => auth = value.trim().to_string(),
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let (status, answer) = if auth != AUTH {
+        ("401 Unauthorized", json!({}))
+    } else if path == "/jmap/session" {
+        let enabled = world.lock().enabled;
+        let mut caps = json!({ "urn:ietf:params:jmap:core": {} });
+        let mut primary = json!({});
+        if enabled {
+            caps["urn:uwumail:jmap:news"] = json!({});
+            primary["urn:uwumail:jmap:news"] = json!("a1");
+        }
+        (
+            "200 OK",
+            json!({
+                "capabilities": caps, "primaryAccounts": primary, "state": "s1",
+                "apiUrl": "/jmap/api", "uploadUrl": "/jmap/upload/{accountId}/",
+                "downloadUrl": "/jmap/download/{accountId}/{blobId}/{name}?accept={type}",
+            }),
+        )
+    } else if path == "/jmap/api" {
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let mut done: Vec<(String, Value)> = Vec::new();
+        let mut responses = Vec::new();
+        for call in request["methodCalls"].as_array().unwrap() {
+            let (name, args, tag) = (
+                call[0].as_str().unwrap(),
+                &call[1],
+                call[2].as_str().unwrap(),
+            );
+            assert_eq!(args["accountId"], "a1", "{name} without the account");
+            let (name, answer) = world.lock().answer(name, args, &done);
+            done.push((tag.to_string(), answer.clone()));
+            responses.push(json!([name, answer, tag]));
+        }
+        (
+            "200 OK",
+            json!({ "methodResponses": responses, "sessionState": "s1" }),
+        )
+    } else {
+        ("404 Not Found", json!({}))
+    };
+    let body = answer.to_string();
+    let mut stream = stream;
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
 }
 
-fn query(scope: Scope) -> ArticleQuery {
+fn engine() -> (tempdir::Dir, Arc<Engine>) {
+    let dir = tempdir::Dir::new();
+    let engine = Engine::new(dir.path(), "Test".into(), Arc::new(Secrets::default())).unwrap();
+    (dir, engine)
+}
+
+/// A temporary directory without another dependency.
+mod tempdir {
+    pub struct Dir(std::path::PathBuf);
+    impl Dir {
+        pub fn new() -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static N: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "uwunews-test-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        pub fn path(&self) -> String {
+            self.0.to_string_lossy().into()
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn all(limit: u32) -> ArticleQuery {
     ArticleQuery {
-        scope,
+        scope: Scope::All,
         unread_only: false,
         search: None,
-        limit: 50,
+        limit,
         before: None,
         before_key: None,
     }
 }
 
-fn temp() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("uwunews-ffi-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+#[test]
+fn without_news_the_server_says_so() {
+    let server = Server::start(false);
+    let (_dir, engine) = engine();
+    let status = engine
+        .connect(
+            server.base.clone(),
+            "mini@example.com".into(),
+            "secret".into(),
+        )
+        .unwrap();
+    assert_eq!(status, Status::NotEnabled);
+    assert!(matches!(
+        engine.preview("cats.example.com".into()),
+        Err(NewsError::NotEnabled)
+    ));
 }
 
 #[test]
-fn sources_refresh_and_announce() {
-    let feeds = Feeds::start();
-    let dir = temp();
-    let engine = engine(&dir);
+fn a_wrong_password_is_not_kept() {
+    let server = Server::start(true);
+    let (_dir, engine) = engine();
+    let error = engine
+        .connect(
+            server.base.clone(),
+            "mini@example.com".into(),
+            "wrong".into(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, NewsError::SignedOut { .. }));
+    assert!(engine.account().is_none());
+    assert_eq!(engine.refresh().unwrap(), Status::SignedOut);
+}
 
-    let loud = feeds.serve("/a.xml", "Loud", &["one", "two"]);
-    let quiet = feeds.serve("/b.xml", "Quiet", &["old news"]);
-    let preview = engine.preview(loud.clone()).unwrap();
-    assert_eq!((preview.title.as_str(), preview.item_count), ("Loud", 2));
-
-    let a = engine.add_source(loud, true, vec![]).unwrap();
-    let rust = engine
-        .save_collection(FeedCollection {
-            id: String::new(),
-            name: "Rust".into(),
-            symbol: "gear".into(),
-            color: "pink".into(),
-            all_sources: false,
-            source_ids: vec![],
-            any: vec!["rust".into()],
-            all: vec![],
-            exclude: vec![],
-            search_content: false,
-            notify: true,
-            unread: 0,
-        })
+#[test]
+fn loads_everything_then_only_changes() {
+    let server = Server::start(true);
+    {
+        let mut world = server.world.lock();
+        world.add_item("ni1", "Katze schläft", "2026-12-10T08:00:00Z");
+        world.add_item("ni2", "Wichtig: Futter", "2026-12-11T08:00:00Z");
+        world.collection_members = vec!["ni2".into()];
+    }
+    let (_dir, engine) = engine();
+    let status = engine
+        .connect(
+            server.base.clone(),
+            "mini@example.com".into(),
+            "secret".into(),
+        )
         .unwrap();
-    let b = engine
-        .add_source(quiet, false, vec![rust.id.clone()])
-        .unwrap();
-    assert_eq!(engine.counts().unwrap().unread, 3);
-    assert_eq!(engine.collections().unwrap()[0].unread, 0);
+    assert_eq!(status, Status::Ready);
 
-    // Nothing new yet: nothing to say.
-    let report = engine.refresh(None);
+    let list = engine.articles(all(10)).unwrap();
     assert_eq!(
-        (report.checked, report.new_articles, report.failed),
-        (2, 0, 0)
+        list.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(),
+        ["ni2", "ni1"]
     );
-    assert!(report.notices.is_empty());
-
-    feeds.serve("/a.xml", "Loud", &["three", "one", "two"]);
-    feeds.serve(
-        "/b.xml",
-        "Quiet",
-        &["Rust 2.0 is out", "cooking", "old news"],
+    assert_eq!(list[0].source_title, "Katzen");
+    let image = list[0].image_url.as_deref().unwrap();
+    assert!(
+        image.starts_with(&format!("{}/jmap/image/a1?", server.base)),
+        "{image}"
     );
-    let report = engine.refresh(None);
-    assert_eq!(report.new_articles, 3);
-    let mut said: Vec<_> = report
-        .notices
-        .iter()
-        .map(|n| (n.title.as_str(), n.collection_name.as_deref()))
-        .collect();
-    said.sort();
-    assert_eq!(said, [("Rust 2.0 is out", Some("Rust")), ("three", None)]);
-    // Announced once only.
-    assert!(engine.refresh(None).notices.is_empty());
 
-    let in_rust = engine
-        .articles(query(Scope::Collection {
-            id: rust.id.clone(),
-        }))
-        .unwrap();
-    assert_eq!(in_rust.len(), 1);
-    assert_eq!(in_rust[0].source_title, "Quiet");
-    assert_eq!(engine.collections().unwrap()[0].unread, 1);
-
-    engine
-        .mark_all_read(Scope::Collection { id: rust.id })
-        .unwrap();
-    assert_eq!(engine.counts().unwrap().unread, 5);
-    engine
-        .mark_all_read(Scope::Source { id: a.id.clone() })
-        .unwrap();
-    let left = engine
-        .articles(ArticleQuery {
-            unread_only: true,
-            ..query(Scope::All)
-        })
-        .unwrap();
-    assert_eq!(left.len(), 2);
-    assert!(left.iter().all(|x| x.source_id == b.id));
-
-    engine.set_starred(left[0].key.clone(), true).unwrap();
-    assert_eq!(engine.counts().unwrap().starred, 1);
-    let detail = engine.article(left[0].key.clone()).unwrap().unwrap();
-    assert!(detail.article.starred);
-    assert_eq!(detail.site_url.as_deref(), Some("https://news.example/"));
-
-    // A broken source fails on its own and says so.
-    feeds.bodies.lock().remove("/a.xml");
-    let report = engine.refresh(None);
-    assert_eq!(report.failed, 1);
     let sources = engine.sources().unwrap();
-    let loud = sources.iter().find(|s| s.id == a.id).unwrap();
-    assert!(loud.last_error.is_some());
-    std::fs::remove_dir_all(dir).ok();
+    assert_eq!(sources[0].unread, 2);
+    assert_eq!(sources[0].folder.as_deref(), Some("Tiere"));
+    let collections = engine.collections().unwrap();
+    assert!(collections[0].all_sources);
+    assert_eq!(collections[0].unread, 1);
+    assert_eq!(collections[0].any, ["wichtig"]);
+    let in_collection = engine
+        .articles(ArticleQuery {
+            scope: Scope::Collection { id: "nc1".into() },
+            ..all(10)
+        })
+        .unwrap();
+    assert_eq!(in_collection.len(), 1);
+
+    // The text comes on opening, with pictures through the server.
+    let detail = engine.article("ni1".into()).unwrap().unwrap();
+    assert!(detail
+        .content_html
+        .contains(&format!("src=\"{}/jmap/image/a1?url=x\"", server.base)));
+
+    // Read here goes to the server.
+    engine.set_read(vec!["ni1".into()], true).unwrap();
+    assert_eq!(server.world.lock().items[0]["isRead"], true);
+    assert_eq!(engine.counts().unwrap().unread, 1);
+
+    // Changes elsewhere arrive as changes, not as a new full load.
+    {
+        let mut world = server.world.lock();
+        world.items.retain(|i| i["id"] != "ni2");
+        world.touch("ni2", true);
+        world.add_item("ni3", "Neue Katze", "2026-12-11T09:00:00Z");
+        world.calls.clear();
+    }
+    assert_eq!(engine.refresh().unwrap(), Status::Ready);
+    let calls = server.world.lock().calls.clone();
+    assert!(calls.contains(&"NewsItem/changes".to_string()), "{calls:?}");
+    let keys: Vec<_> = engine
+        .articles(all(10))
+        .unwrap()
+        .into_iter()
+        .map(|a| a.key)
+        .collect();
+    assert_eq!(keys, ["ni3", "ni1"]);
+
+    // Mark all read, with the ids to undo.
+    let marked = engine.mark_all_read(Scope::All).unwrap();
+    assert_eq!(marked, ["ni3"]);
+    assert_eq!(engine.counts().unwrap().unread, 0);
+
+    engine.sign_out().unwrap();
+    assert!(engine.account().is_none());
+    assert!(engine.articles(all(10)).unwrap().is_empty());
 }
 
 #[test]
-fn opml_round_trip() {
-    let dir = temp();
-    let engine = engine(&dir);
-    let opml = br#"<?xml version="1.0"?><opml version="2.0"><body>
-        <outline text="Alone" xmlUrl="https://one.example/feed"/>
-        <outline text="Tech">
-          <outline text="Two" xmlUrl="https://two.example/rss" htmlUrl="https://two.example/"/>
-          <outline text="Three" xmlUrl="https://three.example/atom"/>
-        </outline></body></opml>"#;
-    assert_eq!(engine.import_opml(opml.to_vec()).unwrap(), 3);
-    // The same file again adds nothing.
-    assert_eq!(engine.import_opml(opml.to_vec()).unwrap(), 0);
-    let collections = engine.collections().unwrap();
-    assert_eq!(collections.len(), 1);
-    assert_eq!(
-        (
-            collections[0].name.as_str(),
-            collections[0].source_ids.len()
-        ),
-        ("Tech", 2)
-    );
-
-    let out = engine.export_opml().unwrap();
-    let other = temp();
-    let again = self::engine(&other);
-    assert_eq!(again.import_opml(out.into_bytes()).unwrap(), 3);
-    assert_eq!(again.collections().unwrap()[0].source_ids.len(), 2);
-    assert_eq!(again.sync_status().unwrap().backend, SyncBackend::Off);
-    std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(other).ok();
+fn pages_through_long_lists() {
+    let server = Server::start(true);
+    {
+        let mut world = server.world.lock();
+        for n in 0..1203 {
+            world.add_item(
+                &format!("ni{n}"),
+                &format!("Artikel {n}"),
+                "2026-12-01T00:00:00Z",
+            );
+        }
+    }
+    let (_dir, engine) = engine();
+    engine
+        .connect(
+            server.base.clone(),
+            "mini@example.com".into(),
+            "secret".into(),
+        )
+        .unwrap();
+    assert_eq!(engine.counts().unwrap().unread, 1203);
+    let first = engine.articles(all(50)).unwrap();
+    let last = first.last().unwrap();
+    let next = engine
+        .articles(ArticleQuery {
+            before: Some(last.sort_at),
+            before_key: Some(last.key.clone()),
+            ..all(50)
+        })
+        .unwrap();
+    assert_eq!(next.len(), 50);
+    assert!(next.iter().all(|a| first.iter().all(|f| f.key != a.key)));
 }

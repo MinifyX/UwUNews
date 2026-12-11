@@ -1,63 +1,31 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import UserNotifications
 import UwUNewsCore
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openURL) private var openURL
     @AppStorage("openLinksInApp") private var openLinksInApp = true
-    @AppStorage("keepDays") private var keepDays = 60
-    @State private var permission: UNAuthorizationStatus = .notDetermined
     @State private var importing = false
     @State private var exported: OpmlFile?
 
     var body: some View {
         List {
             Section {
-                NavigationLink {
-                    SyncSettingsView()
-                } label: {
-                    Label(String(localized: "Sync"), systemImage: "arrow.triangle.2.circlepath")
-                }
-            } footer: {
-                Text(String(localized: "Quellen, Sammlungen und was gelesen oder gemerkt ist, Ende-zu-Ende-verschlüsselt über UwUSync oder UwULock."))
-            }
-
-            Section {
-                switch permission {
-                case .authorized, .provisional, .ephemeral:
-                    Label(String(localized: "Mitteilungen erlaubt"), systemImage: "bell.badge")
-                case .denied:
-                    Button {
-                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                    } label: {
-                        Label(String(localized: "Mitteilungen in den Einstellungen erlauben"), systemImage: "bell.slash")
-                    }
-                default:
-                    Button {
-                        Task {
-                            _ = await Notifier.requestPermission()
-                            await check()
-                        }
-                    } label: {
-                        Label(String(localized: "Mitteilungen erlauben"), systemImage: "bell")
+                if let account = model.account {
+                    LabeledContent(String(localized: "Konto"), value: account.username)
+                    LabeledContent(String(localized: "Server"), value: account.server)
+                    Button(String(localized: "Abmelden"), role: .destructive) {
+                        Task { await model.signOut() }
                     }
                 }
             } header: {
-                Text(String(localized: "Mitteilungen"))
+                Text(String(localized: "UwUMail"))
             } footer: {
-                Text(String(localized: "Welche Quellen und Sammlungen melden, stellst du an ihrer Glocke ein. iOS entscheidet, wie oft UwUNews im Hintergrund nachsieht – meist alle ein bis zwei Stunden, öfter, wenn du die App viel nutzt."))
+                Text(String(localized: "Dein UwUMail-Server holt die Feeds und merkt sich, was gelesen und gemerkt ist. Wie lange Artikel bleiben, stellst du in UwUMail ein. Mitteilungen auf dem iPhone kommen später vom Server."))
             }
 
             Section(String(localized: "Lesen")) {
                 Toggle(String(localized: "Links in der App öffnen"), isOn: $openLinksInApp)
-                Picker(String(localized: "Gelesene Artikel behalten"), selection: $keepDays) {
-                    Text(String(localized: "2 Wochen")).tag(14)
-                    Text(String(localized: "1 Monat")).tag(30)
-                    Text(String(localized: "2 Monate")).tag(60)
-                    Text(String(localized: "6 Monate")).tag(180)
-                }
             }
 
             Section {
@@ -90,7 +58,6 @@ struct SettingsView: View {
         .listStyle(.insetGrouped)
         .canvasBackground()
         .navigationTitle(String(localized: "Einstellungen"))
-        .task { await check() }
         .fileImporter(isPresented: $importing, allowedContentTypes: OpmlFile.readable) { result in
             guard case let .success(url) = result else { return }
             let scoped = url.startAccessingSecurityScopedResource()
@@ -104,10 +71,6 @@ struct SettingsView: View {
             contentType: OpmlFile.type,
             defaultFilename: "UwUNews.opml"
         ) { _ in exported = nil }
-    }
-
-    private func check() async {
-        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     static var version: String {

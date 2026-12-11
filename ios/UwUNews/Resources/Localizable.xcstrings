@@ -1,56 +1,6 @@
 {
   "sourceLanguage": "de",
   "strings": {
-    "%@ ist verbunden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ is connected"
-          }
-        }
-      }
-    },
-    "%lld Artikel im Feed": {
-      "localizations": {
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Artikel im Feed"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld Artikel im Feed"
-                }
-              }
-            }
-          }
-        },
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld article in the feed"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld articles in the feed"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld Filterwörter": {
       "localizations": {
         "de": {
@@ -171,86 +121,6 @@
         }
       }
     },
-    "%lld neue Artikel": {
-      "localizations": {
-        "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld neuer Artikel"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld neue Artikel"
-                }
-              }
-            }
-          }
-        },
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld new article"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld new articles"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "1 Monat": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 month"
-          }
-        }
-      }
-    },
-    "2 Monate": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2 months"
-          }
-        }
-      }
-    },
-    "2 Wochen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2 weeks"
-          }
-        }
-      }
-    },
-    "6 Monate": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "6 months"
-          }
-        }
-      }
-    },
     "Abbrechen": {
       "localizations": {
         "en": {
@@ -261,12 +131,32 @@
         }
       }
     },
-    "Abruf fehlgeschlagen": {
+    "Abgebrochen.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn't fetch"
+            "value": "Cancelled."
+          }
+        }
+      }
+    },
+    "Abmelden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out"
+          }
+        }
+      }
+    },
+    "Abmelden (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out (%@)"
           }
         }
       }
@@ -321,16 +211,6 @@
         }
       }
     },
-    "Alles auf diesem iPhone bleibt, es wird nur nicht mehr abgeglichen.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Everything on this iPhone stays; it just isn't synced anymore."
-          }
-        }
-      }
-    },
     "Alles gelesen": {
       "localizations": {
         "en": {
@@ -361,26 +241,6 @@
         }
       }
     },
-    "Anderer Bereich": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Different space"
-          }
-        }
-      }
-    },
-    "Angemeldet": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Signed in"
-          }
-        }
-      }
-    },
     "Anlegen": {
       "localizations": {
         "en": {
@@ -407,56 +267,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Search articles"
-          }
-        }
-      }
-    },
-    "Auf dem anderen Gerät „Mit Konto verbinden“ wählen und die Wörter eintippen oder den Code einfügen. Der Code gilt fünf Minuten.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On the other device, choose “Join account” and type the words or paste the code. The code is valid for five minutes."
-          }
-        }
-      }
-    },
-    "Auf einem Gerät, das schon verbunden ist: „Weiteres Gerät hinzufügen“.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On a device that's already connected: “Add another device”."
-          }
-        }
-      }
-    },
-    "Aufgeschrieben": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Written down"
-          }
-        }
-      }
-    },
-    "Ausstehend": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pending"
-          }
-        }
-      }
-    },
-    "Authenticator-App": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Authenticator app"
           }
         }
       }
@@ -501,76 +311,6 @@
         }
       }
     },
-    "Code": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code"
-          }
-        }
-      }
-    },
-    "Code ist unterwegs": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code is on its way"
-          }
-        }
-      }
-    },
-    "Code kopiert": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code copied"
-          }
-        }
-      }
-    },
-    "Code per E-Mail senden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send code by email"
-          }
-        }
-      }
-    },
-    "Code vom anderen Gerät": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code from the other device"
-          }
-        }
-      }
-    },
-    "Code zum Einfügen kopieren": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy code for pasting"
-          }
-        }
-      }
-    },
-    "Das Konto hat einen anderen UwUNews-Bereich als bisher. Auf dieses iPhone kommt dann, was dort liegt; was hier ist, geht mit hoch.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The account has a different UwUNews space than before. This iPhone gets what's there; what's here is uploaded too."
-          }
-        }
-      }
-    },
     "Das hat nicht geklappt": {
       "localizations": {
         "en": {
@@ -581,22 +321,42 @@
         }
       }
     },
-    "Den Einrichtungscode zeigt der UwUSync-Server beim ersten Start oder per Admin-Befehl.": {
+    "Dein UwUMail-Server holt die Feeds und merkt sich, was gelesen und gemerkt ist. Wie lange Artikel bleiben, stellst du in UwUMail ein. Mitteilungen auf dem iPhone kommen später vom Server.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The UwUSync server shows the setup code on first start or via an admin command."
+            "value": "Your UwUMail server fetches the feeds and remembers what's read and starred. How long articles are kept is set in UwUMail. Notifications on the iPhone will come from the server later."
           }
         }
       }
     },
-    "Der Schlüssel fehlt auf diesem Gerät. Mit dem Master-Passwort kommt er zurück.": {
+    "Dein UwUMail-Server holt die Feeds. UwUNews zeigt sie an, gelesen und gemerkt sind überall gleich.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The key is missing on this device. The master password brings it back."
+            "value": "Your UwUMail server fetches the feeds. UwUNews shows them; read and starred are the same everywhere."
+          }
+        }
+      }
+    },
+    "Der Server holt die Artikel in der nächsten Minute": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server fetches the articles within the next minute"
+          }
+        }
+      }
+    },
+    "Der Server meldet: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server says: %@"
           }
         }
       }
@@ -611,12 +371,12 @@
         }
       }
     },
-    "Der eingefügte Code enthält den Server schon.": {
+    "Die Anmeldung läuft auf der Seite deines Servers. Das App-Passwort für UwUNews siehst und widerrufst du im Portal unter Sicherheit.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A pasted code already includes the server."
+            "value": "You sign in on your server's own page. You see and revoke UwUNews's app password in the portal under Security."
           }
         }
       }
@@ -631,52 +391,22 @@
         }
       }
     },
-    "Dienst": {
+    "Die Verwaltung deines UwUMail-Servers kann News in den Einstellungen einschalten. Danach erscheint hier alles von selbst.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Service"
+            "value": "Whoever runs your UwUMail server can switch News on in its settings. Everything shows up here by itself after that."
           }
         }
       }
     },
-    "Diesen Bereich nehmen": {
+    "E-Mail-Adresse": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use this space"
-          }
-        }
-      }
-    },
-    "Dieses Gerät merken": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remember this device"
-          }
-        }
-      }
-    },
-    "E-Mail": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Email"
-          }
-        }
-      }
-    },
-    "Ein eigenes UwUSync-Konto, wie bei UwUSSH und UwURDP. Der Server sieht nur verschlüsselte Daten.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your own UwUSync account, as with UwUSSH and UwURDP. The server only sees encrypted data."
+            "value": "Email address"
           }
         }
       }
@@ -687,16 +417,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "A collection groups sources. With filter words it only shows what matches."
-          }
-        }
-      }
-    },
-    "Einrichtungscode vom Server": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Setup code from the server"
           }
         }
       }
@@ -717,16 +437,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Remove"
-          }
-        }
-      }
-    },
-    "Entsperren": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlock"
           }
         }
       }
@@ -781,16 +491,6 @@
         }
       }
     },
-    "Fingerabdruck (optional)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fingerprint (optional)"
-          }
-        }
-      }
-    },
     "Füge eine Webseite oder die Adresse eines RSS- oder Atom-Feeds hinzu.": {
       "localizations": {
         "en": {
@@ -821,42 +521,12 @@
         }
       }
     },
-    "Gelesene Artikel behalten": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep read articles"
-          }
-        }
-      }
-    },
     "Gemerkt": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Saved"
-          }
-        }
-      }
-    },
-    "Geräte": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Devices"
-          }
-        }
-      }
-    },
-    "Gesperrt": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Locked"
           }
         }
       }
@@ -921,26 +591,6 @@
         }
       }
     },
-    "Jetzt abgleichen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync now"
-          }
-        }
-      }
-    },
-    "Kein passender zweiter Faktor": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No usable second factor"
-          }
-        }
-      }
-    },
     "Keine Verbindung: %@": {
       "localizations": {
         "en": {
@@ -981,32 +631,12 @@
         }
       }
     },
-    "Konto anlegen": {
+    "Leer lassen, wenn der Server unter der Domain deiner Adresse erreichbar ist. Sonst z. B. mail.example.com.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create account"
-          }
-        }
-      }
-    },
-    "Konto von": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Account from"
-          }
-        }
-      }
-    },
-    "Kopieren": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy"
+            "value": "Leave empty if the server can be reached at your address's domain. Otherwise e.g. mail.example.com."
           }
         }
       }
@@ -1051,26 +681,6 @@
         }
       }
     },
-    "Master-Passwort": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Master password"
-          }
-        }
-      }
-    },
-    "Master-Passwort wiederholen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Repeat master password"
-          }
-        }
-      }
-    },
     "Meldet jeden neuen Artikel, der in diese Sammlung fällt, auch aus Quellen ohne Glocke.": {
       "localizations": {
         "en": {
@@ -1091,16 +701,6 @@
         }
       }
     },
-    "Methode": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Method"
-          }
-        }
-      }
-    },
     "Mindestens eins davon": {
       "localizations": {
         "en": {
@@ -1111,52 +711,12 @@
         }
       }
     },
-    "Mit deinem UwULock-Konto: UwUNews bekommt dort einen eigenen Bereich.": {
+    "Mit UwUMail anmelden": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "With your UwULock account: UwUNews gets its own space there."
-          }
-        }
-      }
-    },
-    "Mitteilungen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notifications"
-          }
-        }
-      }
-    },
-    "Mitteilungen erlauben": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow notifications"
-          }
-        }
-      }
-    },
-    "Mitteilungen erlaubt": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notifications allowed"
-          }
-        }
-      }
-    },
-    "Mitteilungen in den Einstellungen erlauben": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow notifications in Settings"
+            "value": "Sign in with UwUMail"
           }
         }
       }
@@ -1191,16 +751,6 @@
         }
       }
     },
-    "Neue Artikel werden jetzt geladen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading new articles now"
-          }
-        }
-      }
-    },
     "Neue Sammlung": {
       "localizations": {
         "en": {
@@ -1221,12 +771,32 @@
         }
       }
     },
-    "Neues": {
+    "News aus deinem UwUMail": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "New"
+            "value": "News from your UwUMail"
+          }
+        }
+      }
+    },
+    "News ist auf diesem Server nicht eingeschaltet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "News is not switched on on this server"
+          }
+        }
+      }
+    },
+    "News ist auf diesem Server nicht eingeschaltet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "News is not switched on on this server."
           }
         }
       }
@@ -1271,22 +841,12 @@
         }
       }
     },
-    "Noch nie": {
+    "Nochmal nachsehen": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Never"
-          }
-        }
-      }
-    },
-    "Nur bei gesprochenem Code": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Only for a spoken code"
+            "value": "Check again"
           }
         }
       }
@@ -1351,16 +911,6 @@
         }
       }
     },
-    "Passkey": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Passkey"
-          }
-        }
-      }
-    },
     "Quellcode (GPL-3.0)": {
       "localizations": {
         "en": {
@@ -1411,26 +961,6 @@
         }
       }
     },
-    "Quellen, Sammlungen und was gelesen oder gemerkt ist, Ende-zu-Ende-verschlüsselt über UwUSync oder UwULock.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sources, collections and what's read or saved, end-to-end encrypted via UwUSync or UwULock."
-          }
-        }
-      }
-    },
-    "Richte in UwULock eine Authenticator-App oder E-Mail-Codes ein.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set up an authenticator app or email codes in UwULock."
-          }
-        }
-      }
-    },
     "Sammlung": {
       "localizations": {
         "en": {
@@ -1471,16 +1001,6 @@
         }
       }
     },
-    "Schreib ihn auf und bewahr ihn sicher auf. Ohne ihn und ohne Master-Passwort sind die Daten verloren.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Write it down and keep it safe. Without it and the master password, the data is lost."
-          }
-        }
-      }
-    },
     "Server": {
       "localizations": {
         "en": {
@@ -1491,12 +1011,12 @@
         }
       }
     },
-    "Server-Adresse": {
+    "Server (optional)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Server address"
+            "value": "Server (optional)"
           }
         }
       }
@@ -1571,36 +1091,6 @@
         }
       }
     },
-    "Sync": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync"
-          }
-        }
-      }
-    },
-    "Sync beenden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stop syncing"
-          }
-        }
-      }
-    },
-    "Sync beenden?": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stop syncing?"
-          }
-        }
-      }
-    },
     "Teilen": {
       "localizations": {
         "en": {
@@ -1661,32 +1151,22 @@
         }
       }
     },
+    "UwUMail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UwUMail"
+          }
+        }
+      }
+    },
     "UwUNews startet nicht": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "UwUNews can't start"
-          }
-        }
-      }
-    },
-    "Verbinden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect"
-          }
-        }
-      }
-    },
-    "Verbunden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected"
           }
         }
       }
@@ -1701,32 +1181,12 @@
         }
       }
     },
-    "Vorhandenes": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Existing"
-          }
-        }
-      }
-    },
     "Vorheriger Artikel": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Previous article"
-          }
-        }
-      }
-    },
-    "Warte auf das andere Gerät …": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for the other device …"
           }
         }
       }
@@ -1747,36 +1207,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Open website"
-          }
-        }
-      }
-    },
-    "Weiteres Gerät hinzufügen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add another device"
-          }
-        }
-      }
-    },
-    "Welche Quellen und Sammlungen melden, stellst du an ihrer Glocke ein. iOS entscheidet, wie oft UwUNews im Hintergrund nachsieht – meist alle ein bis zwei Stunden, öfter, wenn du die App viel nutzt.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Which sources and collections notify you is set with their bell. iOS decides how often UwUNews checks in the background – usually every hour or two, more often if you use the app a lot."
-          }
-        }
-      }
-    },
-    "Wiederherstellungscode": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recovery code"
           }
         }
       }
@@ -1811,16 +1241,6 @@
         }
       }
     },
-    "Zuletzt abgeglichen": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last synced"
-          }
-        }
-      }
-    },
     "Zuletzt abgerufen": {
       "localizations": {
         "en": {
@@ -1841,22 +1261,12 @@
         }
       }
     },
-    "Zum Beispiel die Startseite einer Nachrichtenseite oder eines Blogs. UwUNews sucht den Feed selbst.": {
+    "Zum Beispiel die Startseite einer Nachrichtenseite oder eines Blogs. Dein UwUMail-Server sucht den Feed selbst.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For example the front page of a news site or a blog. UwUNews finds the feed itself."
-          }
-        }
-      }
-    },
-    "Zweiter Faktor": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Second factor"
+            "value": "For example the home page of a news site or a blog. Your UwUMail server finds the feed itself."
           }
         }
       }

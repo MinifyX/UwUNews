@@ -28,7 +28,6 @@ struct FeedsView: View {
                         bellButton(on: collection.notify) {
                             var changed = collection
                             changed.notify.toggle()
-                            if changed.notify { _ = await Notifier.requestPermission() }
                             await model.save(changed)
                         }
                     }
@@ -74,7 +73,6 @@ struct FeedsView: View {
                             Label(String(localized: "Entfernen"), systemImage: "trash")
                         }
                         bellButton(on: source.notify) {
-                            if !source.notify { _ = await Notifier.requestPermission() }
                             await model.updateSource(source.id, title: source.title, notify: !source.notify)
                         }
                     }

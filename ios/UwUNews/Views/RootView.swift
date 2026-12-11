@@ -4,7 +4,6 @@ import UwUNewsCore
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var tab: TabKey = .overview
-    @State private var opened: String?
 
     enum TabKey: Hashable { case overview, starred, feeds, settings, search }
 
@@ -18,24 +17,18 @@ struct RootView: View {
                     mood: .sad
                 )
             } else {
-                tabs
+                switch model.status {
+                case .signedOut:
+                    SignInView()
+                case .notEnabled:
+                    NotEnabledView()
+                case .ready:
+                    tabs
+                }
             }
         }
         .background(Palette.canvas)
         .overlay(alignment: .top) { ToastView(toast: $model.toast) }
-        .sheet(item: Binding(get: { opened.map(OpenedArticle.init) }, set: { opened = $0?.key })) { item in
-            NavigationStack { ReaderView(key: item.key, sequence: [item.key]) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .openArticle)) { note in
-            opened = note.object as? String
-            AppDelegate.pendingArticle = nil
-        }
-        .onAppear {
-            if let key = AppDelegate.pendingArticle {
-                opened = key
-                AppDelegate.pendingArticle = nil
-            }
-        }
     }
 
     private var tabs: some View {
@@ -61,11 +54,6 @@ struct RootView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
     }
-}
-
-private struct OpenedArticle: Identifiable {
-    let key: String
-    var id: String { key }
 }
 
 /// A glass toast dropping in at the top, gone after a few seconds.

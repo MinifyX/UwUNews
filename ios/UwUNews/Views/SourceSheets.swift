@@ -7,6 +7,8 @@ struct AddSourceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
     @State private var preview: FeedPreview?
+    /// Everything the address names; a page can link several feeds.
+    @State private var found: [FeedPreview] = []
     @State private var error: String?
     @State private var searching = false
     @State private var adding = false
@@ -26,9 +28,9 @@ struct AddSourceSheet: View {
                         .submitLabel(.search)
                         .focused($focused)
                         .onSubmit { Task { await search() } }
-                        .onChange(of: input) { preview = nil; error = nil }
+                        .onChange(of: input) { preview = nil; found = []; error = nil }
                 } footer: {
-                    Text(String(localized: "Zum Beispiel die Startseite einer Nachrichtenseite oder eines Blogs. UwUNews sucht den Feed selbst."))
+                    Text(String(localized: "Zum Beispiel die Startseite einer Nachrichtenseite oder eines Blogs. Dein UwUMail-Server sucht den Feed selbst."))
                 }
 
                 if searching {
@@ -49,18 +51,26 @@ struct AddSourceSheet: View {
 
                 if let preview {
                     Section(String(localized: "Gefunden")) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(preview.title).font(UwUFont.style(.headline, weight: .bold))
-                            Text(preview.url)
-                                .font(UwUFont.style(.footnote))
-                                .foregroundStyle(Palette.muted)
-                                .lineLimit(2)
-                            Text(String(localized: "\(Int(preview.itemCount)) Artikel im Feed"))
-                                .font(UwUFont.style(.footnote))
-                                .foregroundStyle(Palette.muted)
-                        }
-                        ForEach(preview.latest, id: \.self) { title in
-                            Text(title).font(UwUFont.style(.subheadline)).lineLimit(2)
+                        ForEach(found, id: \.url) { feed in
+                            Button {
+                                self.preview = feed
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(feed.title).font(UwUFont.style(.headline, weight: .bold))
+                                        Text(feed.url)
+                                            .font(UwUFont.style(.footnote))
+                                            .foregroundStyle(Palette.muted)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if feed.url == preview.url {
+                                        Image(systemName: "checkmark").foregroundStyle(Palette.pinkSolid)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(feed.url == preview.url ? .isSelected : [])
                         }
                     }
                     Section {
@@ -120,8 +130,9 @@ struct AddSourceSheet: View {
         error = nil
         defer { searching = false }
         switch await model.preview(input) {
-        case let .success(found):
-            preview = found
+        case let .success(feeds):
+            found = feeds
+            preview = feeds.first
             focused = false
         case let .failure(failure):
             error = failure.readable
@@ -132,7 +143,6 @@ struct AddSourceSheet: View {
         guard let preview else { return }
         adding = true
         defer { adding = false }
-        if notify { _ = await Notifier.requestPermission() }
         if await model.addSource(preview.url, notify: notify, collectionIds: Array(collectionIds)) != nil {
             dismiss()
         }
@@ -242,7 +252,6 @@ struct SourceEditor: View {
     }
 
     private func save() async {
-        if notify, !source.notify { _ = await Notifier.requestPermission() }
         await model.updateSource(source.id, title: title.trimmingCharacters(in: .whitespaces), notify: notify)
         for collection in model.collections where !collection.allSources {
             let inside = collection.sourceIds.contains(source.id)

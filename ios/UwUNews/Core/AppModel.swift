@@ -3,6 +3,19 @@ import Observation
 import UIKit
 import UwUNewsCore
 
+/// The app password for the server's picture proxy, so list pictures (URLSession) load with it.
+enum ServerCredential {
+    static func install(_ account: Account?) {
+        guard let account, let url = URL(string: account.server), let host = url.host() else { return }
+        let space = URLProtectionSpace(
+            host: host, port: url.port ?? 443, protocol: "https",
+            realm: "UwUMail", authenticationMethod: NSURLAuthenticationMethodHTTPBasic
+        )
+        let credential = URLCredential(user: account.username, password: account.password, persistence: .forSession)
+        URLCredentialStorage.shared.setDefaultCredential(credential, for: space)
+    }
+}
+
 /// The app's state: the Rust engine and what the screens show of it.
 ///
 /// The engine blocks (SQLite and HTTP), so every call runs off the main actor
@@ -17,12 +30,10 @@ final class AppModel {
     private(set) var lastRefresh: Date?
     /// Bumped whenever articles may have changed, so lists reload.
     private(set) var revision = 0
-    private(set) var sync: SyncStatus?
-    private(set) var syncing = false
+    /// Signed in at a UwUMail server, and whether it has News switched on.
+    private(set) var status: Status = .signedOut
+    private(set) var account: Account?
     var toast: Toast?
-    private var pendingSync: Task<Void, Never>?
-    /// Changes came in while a sync was running: go again after it.
-    private var syncAgain = false
 
     let engine: Engine?
     let startupError: String?
@@ -43,8 +54,8 @@ final class AppModel {
         try Engine(dataDir: dataDirectory().path, deviceName: deviceName, secrets: KeychainSecrets())
     }
 
-    /// What the other devices list this one as.
-    nonisolated static let deviceName = "UwUNews · iPhone"
+    /// What the app password is named after, in the portal under Sicherheit.
+    nonisolated static let deviceName = "iPhone"
 
     nonisolated static func dataDirectory() throws -> URL {
         let dir = try FileManager.default.url(
@@ -58,6 +69,14 @@ final class AppModel {
 
     func reload() async {
         guard let engine else { return }
+        account = engine.account()
+        if account == nil {
+            status = .signedOut
+        } else if status == .signedOut {
+            // Until the server answers, the copy is what there is.
+            status = .ready
+        }
+        ServerCredential.install(account)
         let result = await Self.off {
             (try engine.sources(), try engine.collections(), try engine.counts())
         }
@@ -100,12 +119,12 @@ final class AppModel {
     }
 
     func markAllRead(_ scope: Scope) async {
-        await change { try $0.markAllRead(scope: scope) }
+        await change { _ = try $0.markAllRead(scope: scope) }
     }
 
     // MARK: Sources and collections
 
-    func preview(_ input: String) async -> Result<FeedPreview, Error> {
+    func preview(_ input: String) async -> Result<[FeedPreview], Error> {
         guard let engine else { return .failure(EngineMissing()) }
         return await Self.off { try engine.preview(input: input) }
     }
@@ -114,7 +133,7 @@ final class AppModel {
     func addSource(_ input: String, notify: Bool, collectionIds: [String]) async -> FeedSource? {
         guard let engine else { return nil }
         let result = await Self.off {
-            try engine.addSource(input: input, notify: notify, collectionIds: collectionIds)
+            try engine.addSource(url: input, notify: notify, collectionIds: collectionIds)
         }
         switch result {
         case let .success(source):
@@ -147,91 +166,55 @@ final class AppModel {
         await change { try $0.orderCollections(ids: ids) }
     }
 
-    // MARK: Fetching
+    // MARK: Loading
 
-    /// Fetches every source (or one) and announces what is new.
-    func refresh(source: String? = nil) async {
+    /// Loads what changed on the server since last time. The server fetches the feeds; this
+    /// only copies its state.
+    func refresh() async {
         guard let engine, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        let report = await Self.offValue { engine.refresh(sourceId: source) }
-        lastRefresh = .now
-        await Notifier.announce(report.notices)
-        let keep = UserDefaults.standard.object(forKey: "keepDays") as? Int ?? 60
-        _ = await Self.off { try engine.prune(keepDays: UInt32(keep)) }
+        switch await Self.off({ try engine.refresh() }) {
+        case let .success(status):
+            self.status = status
+            lastRefresh = .now
+        case let .failure(error):
+            // Offline: the copy stays readable.
+            show(error)
+        }
         await reload()
         revision += 1
-        if source == nil { await syncNow(quiet: true) }
-        if report.failed > 0, source != nil, let first = report.errors.first {
-            toast = Toast(title: String(localized: "Abruf fehlgeschlagen"), detail: first, tone: .danger)
-        }
     }
 
-    // MARK: Sync
+    // MARK: Account
 
-    func loadSync() async {
-        guard let engine else { return }
-        sync = try? await Self.off { try engine.syncStatus() }.get()
-    }
-
-    var syncConnected: Bool {
-        guard let sync else { return false }
-        if case .off = sync.backend { return false }
-        return true
-    }
-
-    /// One pass up and down. `quiet` keeps failures out of sight: the sync
-    /// screen shows them.
-    func syncNow(quiet: Bool = false) async {
-        guard let engine else { return }
-        guard !syncing else {
-            syncAgain = true
-            return
-        }
-        syncing = true
-        defer {
-            syncing = false
-            if syncAgain {
-                syncAgain = false
-                syncSoon()
-            }
-        }
-        await loadSync()
-        guard syncConnected else { return }
-        let result = await Self.off { try engine.syncNow() }
-        switch result {
-        case let .success(summary):
-            if summary.pulled > 0 {
-                await reload()
-                revision += 1
-            }
-            lastSyncError = nil
-        case let .failure(error):
-            lastSyncError = error.readable
-            if !quiet { show(error) }
-        }
-        await loadSync()
-    }
-
-    private(set) var lastSyncError: String?
-
-    /// A step of setting sync up, off the main thread; the status follows.
-    func syncAction<T: Sendable>(_ work: @escaping @Sendable (Engine) throws -> T) async -> Result<T, Error> {
+    /// Asks the server for the browser sign-in.
+    func beginSignIn(server: String, address: String) async -> Result<SignIn, Error> {
         guard let engine else { return .failure(EngineMissing()) }
-        let result = await Self.off { try work(engine) }
-        await loadSync()
-        return result
+        return await Self.off { try engine.beginSignIn(server: server, address: address) }
     }
 
-    /// A sync shortly after local changes, so a burst of them goes up once.
-    private func syncSoon() {
-        guard syncConnected else { return }
-        pendingSync?.cancel()
-        pendingSync = Task {
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            await syncNow(quiet: true)
+    /// The browser's answer: makes the app password and loads News.
+    func finishSignIn(_ callback: URL) async -> Error? {
+        guard let engine else { return EngineMissing() }
+        switch await Self.off({ try engine.finishSignIn(callbackUrl: callback.absoluteString) }) {
+        case let .success(status):
+            self.status = status
+            lastRefresh = .now
+            await reload()
+            revision += 1
+            return nil
+        case let .failure(error):
+            return error
         }
+    }
+
+    func signOut() async {
+        guard let engine else { return }
+        if case let .failure(error) = await Self.off({ try engine.signOut() }) { show(error) }
+        status = .signedOut
+        await reload()
+        revision += 1
     }
 
     // MARK: OPML
@@ -243,10 +226,9 @@ final class AppModel {
             await reload()
             toast = Toast(
                 title: String(localized: "\(Int(count)) Quellen importiert"),
-                detail: String(localized: "Neue Artikel werden jetzt geladen"),
+                detail: String(localized: "Der Server holt die Artikel in der nächsten Minute"),
                 tone: .success
             )
-            await refresh()
         case let .failure(error):
             show(error)
         }
@@ -266,15 +248,13 @@ final class AppModel {
         }
         await reload()
         revision += 1
-        syncSoon()
     }
 
     func show(_ error: Error) {
         toast = Toast(title: String(localized: "Das hat nicht geklappt"), detail: error.readable, tone: .danger)
     }
 
-    /// Engine calls block on SQLite and the network, some for minutes (a
-    /// pairing waits for the other device). They run on their own threads so
+    /// Engine calls block on SQLite and the network. They run on their own threads so
     /// Swift's small cooperative pool stays free.
     private nonisolated static let blocking = DispatchQueue(label: "app.uwunews.engine", qos: .userInitiated, attributes: .concurrent)
 
@@ -312,7 +292,11 @@ extension Error {
             case let .NotAFeed(message): return String(localized: "Unter dieser Adresse ist kein Feed. \(message)")
             case let .Invalid(message): return message
             case let .Storage(message): return String(localized: "Speicherfehler: \(message)")
-            case let .Sync(message): return message
+            case let .Server(message): return String(localized: "Der Server meldet: \(message)")
+            case let .SignIn(message): return message
+            case let .SignedOut(message): return message
+            case .NotEnabled: return String(localized: "News ist auf diesem Server nicht eingeschaltet.")
+            case .Cancelled: return String(localized: "Abgebrochen.")
             }
         }
         return localizedDescription

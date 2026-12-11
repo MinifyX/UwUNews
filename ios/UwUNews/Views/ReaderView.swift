@@ -196,6 +196,21 @@ struct ArticleWebView: UIViewRepresentable {
             }
             return .cancel
         }
+
+        /// Pictures come through the UwUMail server's proxy, which asks for the app password.
+        @MainActor
+        func webView(
+            _: WKWebView,
+            respondTo challenge: URLAuthenticationChallenge
+        ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            let space = challenge.protectionSpace
+            guard space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic,
+                  space.protocol == "https",
+                  challenge.previousFailureCount == 0,
+                  let credential = URLCredentialStorage.shared.defaultCredential(for: space)
+            else { return (.performDefaultHandling, nil) }
+            return (.useCredential, credential)
+        }
     }
 }
 
