@@ -1,34 +1,43 @@
-//! The engine the UwUNews apps talk to: the store, the fetcher and the sync
-//! client behind one object, in the shapes the screens use.
+//! The engine the UwUNews app talks to: the sign-in at a UwUMail server, News over JMAP
+//! (`urn:uwumail:jmap:news`) and a local copy of it in SQLite, in the shapes the screens use.
 //!
-//! Every call blocks (SQLite, HTTP); the app calls from a background task.
-//! Times cross as unix milliseconds.
+//! The server fetches the feeds, keeps read and starred, and sends the notifications; this app
+//! only shows them and passes on what the person changes. Every call blocks (SQLite, HTTP); the
+//! app calls from a background thread. Times cross as unix milliseconds.
 
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
+use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
-use uwunews_feed::{discover, opml, Fetched, Fetcher, Rules, SearchIn, Validators};
-use uwunews_store::{
-    ArticleDraft, ArticleQuery as StoreQuery, ArticleRecord, CollectionDraft, CollectionRecord,
-    CollectionRules, FetchState, SourceDraft, SourceRecord, Store, StoreError,
-};
-use uwunews_sync::client::SyncClient;
 
-mod sync;
+mod cache;
+mod jmap;
+mod login;
 
-pub use sync::*;
+use cache::{Cache, CollectionRow, ItemFilter, ItemRow, SourceRow};
+use jmap::Session;
 
 uniffi::setup_scaffolding!();
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// Feeds fetched at once.
-const WORKERS: usize = 6;
-const SEARCH_TITLE: &str = "title";
-const SEARCH_CONTENT: &str = "title_and_content";
+/// The most ids one JMAP call takes or gives (the server's `MAX_OBJECTS_IN_GET`).
+const PAGE: usize = 500;
+const ACCOUNT_KEY: &str = "uwumail-account";
+const ITEM_STATE: &str = "item-state";
+const ITEM_PROPERTIES: &[&str] = &[
+    "sourceId",
+    "emailId",
+    "title",
+    "link",
+    "author",
+    "publishedAt",
+    "receivedAt",
+    "summary",
+    "imageUrl",
+    "isRead",
+    "isStarred",
+];
 
 // ── What crosses ────────────────────────────────────────────────────────────
 
@@ -43,7 +52,16 @@ pub enum NewsError {
     #[error("{message}")]
     Storage { message: String },
     #[error("{message}")]
-    Sync { message: String },
+    Server { message: String },
+    #[error("{message}")]
+    SignIn { message: String },
+    /// The server no longer takes the app password, or nobody is signed in.
+    #[error("{message}")]
+    SignedOut { message: String },
+    #[error("News ist auf diesem Server nicht eingeschaltet.")]
+    NotEnabled,
+    #[error("Abgebrochen.")]
+    Cancelled,
 }
 
 type Result<T, E = NewsError> = std::result::Result<T, E>;
@@ -54,33 +72,15 @@ fn invalid(message: impl Into<String>) -> NewsError {
     }
 }
 
-impl From<StoreError> for NewsError {
-    fn from(error: StoreError) -> Self {
-        match error {
-            StoreError::Invalid { .. } | StoreError::DuplicateSource => invalid(error.to_string()),
-            StoreError::UnknownSource(_)
-            | StoreError::UnknownCollection(_)
-            | StoreError::UnknownArticle(_) => invalid(error.to_string()),
-            other => NewsError::Storage {
-                message: other.to_string(),
-            },
+impl From<rusqlite::Error> for NewsError {
+    fn from(error: rusqlite::Error) -> Self {
+        NewsError::Storage {
+            message: error.to_string(),
         }
     }
 }
 
-impl From<uwunews_feed::Error> for NewsError {
-    fn from(error: uwunews_feed::Error) -> Self {
-        use uwunews_feed::Error as E;
-        let message = error.to_string();
-        match error {
-            E::Network(_) | E::Status(_) | E::TooLarge(_) => NewsError::Network { message },
-            E::NotAFeed(_) => NewsError::NotAFeed { message },
-            E::Url(_) | E::Opml(_) => NewsError::Invalid { message },
-        }
-    }
-}
-
-/// Where a key lives that must not sit in the database: the Keychain on iOS.
+/// Where the app password lives: the Keychain on iOS.
 #[uniffi::export(with_foreign)]
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: String) -> Option<Vec<u8>>;
@@ -88,18 +88,28 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, name: String);
 }
 
-struct Secrets(Arc<dyn SecretStore>);
+/// Who is signed in where. The password is the app password, for the picture proxy.
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+pub struct Account {
+    /// `https://host[:port]`.
+    pub server: String,
+    pub username: String,
+    pub password: String,
+}
 
-impl uwunews_store::SecretStore for Secrets {
-    fn get(&self, name: &str) -> Option<Vec<u8>> {
-        self.0.get(name.to_string())
-    }
-    fn set(&self, name: &str, value: &[u8]) {
-        self.0.set(name.to_string(), value.to_vec())
-    }
-    fn delete(&self, name: &str) {
-        self.0.delete(name.to_string())
-    }
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Status {
+    SignedOut,
+    /// Signed in, but the admin has News switched off.
+    NotEnabled,
+    Ready,
+}
+
+/// Where the browser goes for the sign-in, and the scheme it comes back on.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SignIn {
+    pub url: String,
+    pub callback_scheme: String,
 }
 
 /// Which articles a list shows.
@@ -123,14 +133,14 @@ pub struct ArticleQuery {
     pub unread_only: bool,
     pub search: Option<String>,
     pub limit: u32,
-    /// Only after this article in the order (older, or as old with a later
-    /// key), to page on: its `sort_at` and key.
+    /// Only after this article in the order: its `sort_at` and key.
     pub before: Option<i64>,
     pub before_key: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Article {
+    /// The server's item id.
     pub key: String,
     pub source_id: String,
     pub source_title: String,
@@ -140,15 +150,18 @@ pub struct Article {
     pub author: Option<String>,
     pub image_url: Option<String>,
     pub published_at: Option<i64>,
-    /// What lists sort by: the publication time, or when it was fetched.
+    /// What lists sort by: the publication time, or when the server first saw it.
     pub sort_at: i64,
     pub read: bool,
     pub starred: bool,
+    /// A newsletter: the mail it came as. UwUNews shows its summary only.
+    pub is_newsletter: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ArticleDetail {
     pub article: Article,
+    /// Cleaned by the server; pictures go through its proxy (absolute addresses).
     pub content_html: String,
     pub site_url: Option<String>,
 }
@@ -157,8 +170,12 @@ pub struct ArticleDetail {
 pub struct FeedSource {
     pub id: String,
     pub title: String,
+    /// Empty for a newsletter source.
     pub url: String,
     pub site_url: Option<String>,
+    pub icon_url: Option<String>,
+    pub folder: Option<String>,
+    pub is_newsletter: bool,
     pub notify: bool,
     pub unread: u32,
     pub last_fetched_at: Option<i64>,
@@ -189,55 +206,31 @@ pub struct Counts {
     pub today: u32,
 }
 
+/// A feed found at an address.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FeedPreview {
     pub url: String,
     pub title: String,
     pub site_url: Option<String>,
-    pub item_count: u32,
-    /// The newest few titles.
-    pub latest: Vec<String>,
-}
-
-/// One new article worth a notification.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct Notice {
-    pub key: String,
-    pub title: String,
-    pub source_id: String,
-    pub source_title: String,
-    /// The collection that asked for it, when the source itself is quiet.
-    pub collection_name: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, uniffi::Record)]
-pub struct RefreshReport {
-    pub checked: u32,
-    pub new_articles: u32,
-    pub failed: u32,
-    pub errors: Vec<String>,
-    pub notices: Vec<Notice>,
 }
 
 // ── The engine ──────────────────────────────────────────────────────────────
 
 #[derive(uniffi::Object)]
 pub struct Engine {
-    store: Arc<Store>,
-    fetcher: Fetcher,
-    sync: SyncClient,
-    cancelled: AtomicBool,
-    pairing: Mutex<Option<uwunews_sync::flow::PairingOffer>>,
-    /// The id of the pairing being offered, until it is done or cancelled.
-    open_pairing: Mutex<Option<String>>,
-    /// One sync pass at a time, whoever asks: the app or the background task.
-    syncing: Mutex<()>,
+    cache: Mutex<Cache>,
+    http: reqwest::blocking::Client,
+    secrets: Arc<dyn SecretStore>,
+    device: String,
+    pending: Mutex<Option<login::Pending>>,
+    session: Mutex<Option<Session>>,
+    /// One refresh at a time.
+    refreshing: Mutex<()>,
 }
 
 #[uniffi::export]
 impl Engine {
-    /// Opens (or makes) the database in `data_dir`. `device_name` is what
-    /// other devices list this one as.
+    /// Opens (or makes) the cache in `data_dir`. `device_name` names the app password.
     #[uniffi::constructor]
     pub fn new(
         data_dir: String,
@@ -248,654 +241,639 @@ impl Engine {
         std::fs::create_dir_all(dir).map_err(|e| NewsError::Storage {
             message: e.to_string(),
         })?;
-        let store = Arc::new(Store::open(
-            &dir.join("uwunews.sqlite"),
-            Arc::new(Secrets(secrets)),
-        )?);
-        let fetcher = Fetcher::new()?;
+        // What the app kept before it read from UwUMail: nothing of it is used any more.
+        for old in ["uwunews.sqlite", "uwunews.sqlite-wal", "uwunews.sqlite-shm"] {
+            let _ = std::fs::remove_file(dir.join(old));
+        }
         Ok(Arc::new(Self {
-            sync: SyncClient::new(store.clone(), device_name),
-            store,
-            fetcher,
-            cancelled: AtomicBool::new(false),
-            pairing: Mutex::new(None),
-            open_pairing: Mutex::new(None),
-            syncing: Mutex::new(()),
+            cache: Mutex::new(Cache::open(&dir.join("cache.sqlite"))?),
+            http: jmap::http()?,
+            secrets,
+            device: device_name,
+            pending: Mutex::new(None),
+            session: Mutex::new(None),
+            refreshing: Mutex::new(()),
         }))
     }
 
-    // ── Reading ─────────────────────────────────────────────────────────────
+    // ── Signing in ──────────────────────────────────────────────────────────
+
+    pub fn account(&self) -> Option<Account> {
+        let raw = self.secrets.get(ACCOUNT_KEY.into())?;
+        serde_json::from_slice(&raw).ok()
+    }
+
+    /// Looks the server up and registers the app; open `url` in a browser sheet that ends on
+    /// `callback_scheme`, then hand its address to `finish_sign_in`. `server` may be left empty:
+    /// then the domain of `address` is asked.
+    pub fn begin_sign_in(&self, server: String, address: String) -> Result<SignIn> {
+        let server = match server.trim() {
+            "" => address
+                .rsplit_once('@')
+                .map(|(_, domain)| domain.to_string())
+                .ok_or_else(|| invalid("Gib deine Adresse oder den Server an."))?,
+            given => given.to_string(),
+        };
+        let origin = login::origin_of(&server)?;
+        let (pending, url) = login::begin(&self.http, &origin, address.trim(), &self.device)?;
+        *self.pending.lock() = Some(pending);
+        Ok(SignIn {
+            url,
+            callback_scheme: login::CALLBACK_SCHEME.into(),
+        })
+    }
+
+    /// Takes the browser's answer, makes the app password and loads News.
+    pub fn finish_sign_in(&self, callback_url: String) -> Result<Status> {
+        let pending = self
+            .pending
+            .lock()
+            .take()
+            .ok_or_else(|| invalid("Keine Anmeldung offen."))?;
+        let code = login::code_of(&pending, &callback_url)?;
+        let (username, password) = login::finish(&self.http, &pending, &code, &self.device)?;
+        self.connect(pending.endpoints.issuer, username, password)
+    }
+
+    /// Forgets the account and the copy of its News. The app password stays valid until the
+    /// person revokes it in the portal.
+    pub fn sign_out(&self) -> Result<()> {
+        self.secrets.delete(ACCOUNT_KEY.into());
+        *self.session.lock() = None;
+        self.cache.lock().clear()?;
+        Ok(())
+    }
+
+    // ── Loading ─────────────────────────────────────────────────────────────
+
+    /// Fetches the session, the sources and collections, and the items changed since last time.
+    pub fn refresh(&self) -> Result<Status> {
+        let _one = self.refreshing.lock();
+        let Some(account) = self.account() else {
+            return Ok(Status::SignedOut);
+        };
+        let client = self.client(&account);
+        let session = match client.session(&session_url(&account.server)) {
+            Ok(session) => session,
+            Err(NewsError::SignedOut { .. }) => {
+                self.sign_out()?;
+                return Ok(Status::SignedOut);
+            }
+            Err(e) => return Err(e),
+        };
+        *self.session.lock() = Some(session.clone());
+        let Some(acc) = session.account_id.clone() else {
+            return Ok(Status::NotEnabled);
+        };
+        self.load_lists(&client, &session, &acc)?;
+        self.load_items(&client, &session, &acc)?;
+        self.load_memberships(&client, &session, &acc)?;
+        Ok(Status::Ready)
+    }
+
+    // ── Reading (from the copy) ─────────────────────────────────────────────
 
     pub fn sources(&self) -> Result<Vec<FeedSource>> {
-        let unread = self.store.unread_counts()?;
-        self.store
-            .list_sources()?
+        let cache = self.cache.lock();
+        let unread = cache.unread_by_source()?;
+        Ok(cache
+            .sources()?
             .into_iter()
-            .map(|record| {
-                let state = self.store.fetch_state(record.id)?.unwrap_or_default();
-                Ok(source_out(&record, &unread, &state))
+            .map(|s| FeedSource {
+                unread: unread.get(&s.id).copied().unwrap_or(0),
+                is_newsletter: s.kind == "mail",
+                url: s.url.unwrap_or_default(),
+                id: s.id,
+                title: s.title,
+                site_url: s.site_url,
+                icon_url: s.icon_url,
+                folder: s.folder,
+                notify: s.notify,
+                last_fetched_at: s.last_fetch_at,
+                last_error: s.last_error,
             })
-            .collect()
+            .collect())
     }
 
     pub fn collections(&self) -> Result<Vec<FeedCollection>> {
-        let unread = self.store.unread_counts()?;
-        let sources = self.source_ids()?;
-        self.store
-            .list_collections()?
+        let cache = self.cache.lock();
+        let unread = cache.unread_by_collection()?;
+        Ok(cache
+            .collections()?
             .into_iter()
-            .map(|record| {
-                let count = self.collection_unread(&record, &sources, &unread)?;
-                Ok(collection_out(&record, count))
+            .map(|c| FeedCollection {
+                unread: unread.get(&c.id).copied().unwrap_or(0),
+                all_sources: c.source_ids.is_none(),
+                source_ids: c.source_ids.unwrap_or_default(),
+                id: c.id,
+                name: c.name,
+                symbol: c.symbol,
+                color: c.color,
+                any: c.any,
+                all: c.all,
+                exclude: c.exclude,
+                search_content: c.search_content,
+                notify: c.notify,
             })
-            .collect()
+            .collect())
     }
 
     pub fn counts(&self) -> Result<Counts> {
-        let unread = self.store.unread_counts()?.values().sum::<usize>();
-        let starred = self.store.count_articles(&StoreQuery {
-            starred_only: true,
-            ..StoreQuery::default()
-        })?;
-        let today = self.store.count_articles(&StoreQuery {
+        let cache = self.cache.lock();
+        let unread = ItemFilter {
             unread_only: true,
-            since: Some(now_ms() - DAY_MS),
-            ..StoreQuery::default()
-        })?;
+            ..ItemFilter::default()
+        };
         Ok(Counts {
-            unread: unread as u32,
-            starred: starred as u32,
-            today: today as u32,
+            unread: cache.count(&unread)?,
+            starred: cache.count(&ItemFilter {
+                starred: true,
+                ..ItemFilter::default()
+            })?,
+            today: cache.count(&ItemFilter {
+                since: Some(now_ms() - DAY_MS),
+                ..unread
+            })?,
         })
     }
 
     pub fn articles(&self, query: ArticleQuery) -> Result<Vec<Article>> {
-        let titles = self.titles()?;
-        let limit = query.limit as usize;
-        let mut base = StoreQuery {
-            unread_only: query.unread_only,
-            search: query.search.filter(|s| !s.trim().is_empty()),
-            before_published: query.before,
-            before_key: query.before_key,
-            limit,
-            ..StoreQuery::default()
-        };
-        let rules = match &query.scope {
-            Scope::All => None,
-            Scope::Today => {
-                base.since = Some(now_ms() - DAY_MS);
-                None
-            }
-            Scope::Starred => {
-                base.starred_only = true;
-                None
-            }
-            Scope::Source { id } => {
-                base.source_ids = Some(vec![parse_id(id)?]);
-                None
-            }
-            Scope::Collection { id } => {
-                let collection = self.collection_record(id)?;
-                base.source_ids = Some(self.members(&collection)?);
-                Some(rules_of(&collection.rules)).filter(|r| !r.is_empty())
-            }
-        };
-        let records = match rules {
-            None => self.store.articles(&base)?,
-            Some(rules) => self.filtered(base, &rules)?,
-        };
-        Ok(records.iter().map(|r| article_out(r, &titles)).collect())
+        let mut filter = scope_filter(&query.scope);
+        filter.unread_only = query.unread_only;
+        filter.search = query.search;
+        filter.limit = query.limit;
+        filter.before = query.before.zip(query.before_key);
+        let cache = self.cache.lock();
+        let titles = source_titles(&cache)?;
+        Ok(cache
+            .items(&filter)?
+            .into_iter()
+            .map(|row| article_out(row, &titles))
+            .collect())
     }
 
+    /// The article with its text: from the copy, else from the server (and kept).
     pub fn article(&self, key: String) -> Result<Option<ArticleDetail>> {
-        let Some(record) = self.store.article(&key)? else {
+        let Some((row, content)) = self.cache.lock().item(&key)? else {
             return Ok(None);
         };
-        let source = self.store.source(record.source_id)?;
-        let titles = self.titles()?;
+        let content = match content {
+            Some(html) => html,
+            None => {
+                let html = self.fetch_content(&key).unwrap_or_default();
+                if !html.is_empty() {
+                    self.cache.lock().set_content(&key, &html)?;
+                }
+                html
+            }
+        };
+        let cache = self.cache.lock();
+        let site_url = cache
+            .sources()?
+            .into_iter()
+            .find(|s| s.id == row.source_id)
+            .and_then(|s| s.site_url);
+        let titles = source_titles(&cache)?;
         Ok(Some(ArticleDetail {
-            article: article_out(&record, &titles),
-            site_url: source.and_then(|s| s.site_url),
-            content_html: record.content_html,
+            article: article_out(row, &titles),
+            content_html: content,
+            site_url,
         }))
     }
 
-    // ── Marks ───────────────────────────────────────────────────────────────
+    // ── Read and starred ────────────────────────────────────────────────────
 
     pub fn set_read(&self, keys: Vec<String>, read: bool) -> Result<()> {
-        for key in keys {
-            self.store.set_read(&key, read)?;
+        for chunk in keys.chunks(PAGE) {
+            let update: serde_json::Map<String, Value> = chunk
+                .iter()
+                .map(|k| (k.clone(), json!({ "isRead": read })))
+                .collect();
+            self.call_one("NewsItem/set", json!({ "update": update }))?;
+            self.cache.lock().set_read(chunk, read)?;
         }
         Ok(())
     }
 
     pub fn set_starred(&self, key: String, starred: bool) -> Result<()> {
-        self.store.set_starred(&key, starred)?;
+        let update = json!({ key.clone(): { "isStarred": starred } });
+        let answer = self.call_one("NewsItem/set", json!({ "update": update }))?;
+        if let Some(error) = jmap::set_error(&answer, "notUpdated", &key) {
+            return Err(error);
+        }
+        self.cache.lock().set_starred(&key, starred)?;
         Ok(())
     }
 
-    pub fn mark_all_read(&self, scope: Scope) -> Result<()> {
-        match &scope {
-            Scope::All => {
-                self.store.mark_all_read(None)?;
+    /// Marks what the scope lists as read; returns the ids it changed, to undo.
+    pub fn mark_all_read(&self, scope: Scope) -> Result<Vec<String>> {
+        let args = match &scope {
+            Scope::All => json!({}),
+            Scope::Source { id } => json!({ "sourceId": id }),
+            Scope::Collection { id } => json!({ "collectionId": id }),
+            Scope::Today | Scope::Starred => {
+                let filter = ItemFilter {
+                    unread_only: true,
+                    ..scope_filter(&scope)
+                };
+                let ids = self.cache.lock().item_ids(&filter)?;
+                self.set_read(ids.clone(), true)?;
+                return Ok(ids);
             }
-            Scope::Source { id } => {
-                self.store.mark_all_read(Some(vec![parse_id(id)?]))?;
-            }
-            Scope::Collection { id } => {
-                let collection = self.collection_record(id)?;
-                if rules_of(&collection.rules).is_empty() {
-                    self.store.mark_all_read(Some(self.members(&collection)?))?;
-                    return Ok(());
-                }
-                self.mark_listed(scope)?;
-            }
-            Scope::Today | Scope::Starred => self.mark_listed(scope)?,
-        }
-        Ok(())
+        };
+        let answer = self.call_one("NewsItem/markAllRead", args)?;
+        let ids = strings(answer.get("markedIds"));
+        self.cache.lock().set_read(&ids, true)?;
+        Ok(ids)
     }
 
     // ── Sources ─────────────────────────────────────────────────────────────
 
-    /// Finds the feed behind an address (a feed, or a page that links one)
-    /// and shows what it holds, without adding it.
-    pub fn preview(&self, input: String) -> Result<FeedPreview> {
-        let found = discover::discover(&self.fetcher, &input)?;
-        Ok(FeedPreview {
-            title: found.feed.title.clone(),
-            site_url: found.feed.site_url.clone(),
-            item_count: found.feed.items.len() as u32,
-            latest: found
-                .feed
-                .items
-                .iter()
-                .take(3)
-                .map(|i| i.title.clone())
-                .collect(),
-            url: found.url,
-        })
+    /// The feeds behind an address (a feed, a page, a bare host), without subscribing.
+    pub fn preview(&self, input: String) -> Result<Vec<FeedPreview>> {
+        let answer = self.call_one("NewsSource/discover", json!({ "url": input.trim() }))?;
+        let feeds = answer
+            .get("feeds")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let found: Vec<FeedPreview> = feeds
+            .iter()
+            .filter_map(|f| {
+                let url = f.get("url")?.as_str()?.to_string();
+                Some(FeedPreview {
+                    title: text(f, "title").unwrap_or_else(|| url.clone()),
+                    site_url: text(f, "siteUrl"),
+                    url,
+                })
+            })
+            .collect();
+        if found.is_empty() {
+            return Err(NewsError::NotAFeed {
+                message: String::new(),
+            });
+        }
+        Ok(found)
     }
 
-    /// Adds the feed behind `input`, stores what it lists now (without
-    /// announcing any of it) and puts it into the given collections.
+    /// Subscribes to the feed at `url` and puts it into the given collections. Its items come
+    /// with the server's next round, within a minute.
     pub fn add_source(
         &self,
-        input: String,
+        url: String,
         notify: bool,
         collection_ids: Vec<String>,
     ) -> Result<FeedSource> {
-        let found = discover::discover(&self.fetcher, &input)?;
-        let record = self.store.add_source(SourceDraft {
-            url: found.url.clone(),
-            title: Some(found.feed.title.clone()).filter(|t| !t.trim().is_empty()),
-            site_url: found.feed.site_url.clone(),
-            notify,
-        })?;
-        let fresh = self
-            .store
-            .upsert_articles(record.id, &drafts(&found.feed))?;
-        self.store.take_unnotified(&fresh)?;
-        let now = now_ms();
-        let state = FetchState {
-            etag: found.validators.etag,
-            last_modified: found.validators.last_modified,
-            last_attempt: Some(now),
-            last_success: Some(now),
-            last_error: None,
-        };
-        self.store.set_fetch_state(record.id, &state)?;
-        for id in collection_ids {
-            let collection = self.collection_record(&id)?;
-            if collection.all_sources || collection.source_ids.contains(&record.id) {
-                continue;
-            }
-            let mut draft = draft_of(&collection);
-            draft.source_ids.push(record.id);
-            self.store.update_collection(collection.id, draft)?;
+        let position = self.cache.lock().sources()?.len();
+        let answer = self.call_one(
+            "NewsSource/set",
+            json!({ "create": { "n": { "url": url.trim(), "notify": notify, "position": position } } }),
+        )?;
+        if let Some(error) = jmap::set_error(&answer, "notCreated", "n") {
+            return Err(error);
         }
-        let unread = self.store.unread_counts()?;
-        Ok(source_out(&record, &unread, &state))
+        let id = answer
+            .pointer("/created/n/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| jmap::server("Der Server hat die Quelle nicht angelegt."))?
+            .to_string();
+        let collections = self.cache.lock().collections()?;
+        let update: serde_json::Map<String, Value> = collections
+            .into_iter()
+            .filter(|c| collection_ids.contains(&c.id))
+            .filter_map(|c| {
+                let mut ids = c.source_ids?;
+                ids.push(id.clone());
+                Some((c.id, json!({ "sourceIds": ids })))
+            })
+            .collect();
+        if !update.is_empty() {
+            self.call_one("NewsCollection/set", json!({ "update": update }))?;
+        }
+        let _ = self.refresh();
+        self.sources()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| jmap::server("Die neue Quelle fehlt in der Liste."))
     }
 
-    /// Renames a source (empty: back to the feed's own title) and switches
-    /// its notifications.
     pub fn update_source(&self, id: String, title: String, notify: bool) -> Result<()> {
         let title = Some(title.trim().to_string()).filter(|t| !t.is_empty());
-        self.store.update_source(parse_id(&id)?, title, notify)?;
-        Ok(())
+        let answer = self.call_one(
+            "NewsSource/set",
+            json!({ "update": { id.clone(): { "title": title, "notify": notify } } }),
+        )?;
+        self.after_set(&answer, "notUpdated", &id)
     }
 
     pub fn delete_source(&self, id: String) -> Result<()> {
-        self.store.delete_source(parse_id(&id)?)?;
-        Ok(())
+        let answer = self.call_one("NewsSource/set", json!({ "destroy": [id.clone()] }))?;
+        self.after_set(&answer, "notDestroyed", &id)
     }
 
     // ── Collections ─────────────────────────────────────────────────────────
 
-    /// Creates the collection when its id is empty, otherwise changes it.
     pub fn save_collection(&self, collection: FeedCollection) -> Result<FeedCollection> {
-        let ids = collection
-            .source_ids
-            .iter()
-            .map(|id| parse_id(id))
-            .collect::<Result<Vec<_>>>()?;
-        let draft = CollectionDraft {
-            name: collection.name.trim().to_string(),
-            symbol: collection.symbol,
-            color: collection.color,
-            all_sources: collection.all_sources,
-            source_ids: ids,
-            rules: CollectionRules {
-                any_keywords: words(collection.any),
-                all_keywords: words(collection.all),
-                exclude_keywords: words(collection.exclude),
-                search_in: if collection.search_content {
-                    SEARCH_CONTENT
-                } else {
-                    SEARCH_TITLE
-                }
-                .to_string(),
+        let name = collection.name.trim();
+        if name.is_empty() {
+            return Err(invalid("Die Sammlung braucht einen Namen."));
+        }
+        let mut object = json!({
+            "name": name,
+            "symbol": collection.symbol,
+            "color": collection.color,
+            "sourceIds": if collection.all_sources { Value::Null } else { json!(collection.source_ids) },
+            "rules": {
+                "any": collection.any,
+                "all": collection.all,
+                "exclude": collection.exclude,
+                "searchIn": if collection.search_content { "titleAndContent" } else { "title" },
             },
-            notify: collection.notify,
-        };
-        let record = if collection.id.is_empty() {
-            self.store.add_collection(draft)?
+            "notify": collection.notify,
+        });
+        let (args, field, key) = if collection.id.is_empty() {
+            object["position"] = json!(self.cache.lock().collections()?.len());
+            (
+                json!({ "create": { "n": object } }),
+                "notCreated",
+                "n".to_string(),
+            )
         } else {
-            self.store
-                .update_collection(parse_id(&collection.id)?, draft)?
+            let id = collection.id.clone();
+            (
+                json!({ "update": { id.clone(): object } }),
+                "notUpdated",
+                id,
+            )
         };
-        let unread = self.store.unread_counts()?;
-        let count = self.collection_unread(&record, &self.source_ids()?, &unread)?;
-        Ok(collection_out(&record, count))
+        let answer = self.call_one("NewsCollection/set", args)?;
+        if let Some(error) = jmap::set_error(&answer, field, &key) {
+            return Err(error);
+        }
+        let id = answer
+            .pointer("/created/n/id")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or(collection.id);
+        let _ = self.refresh();
+        self.collections()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| jmap::server("Die Sammlung fehlt in der Liste."))
     }
 
     pub fn delete_collection(&self, id: String) -> Result<()> {
-        self.store.delete_collection(parse_id(&id)?)?;
-        Ok(())
+        let answer = self.call_one("NewsCollection/set", json!({ "destroy": [id.clone()] }))?;
+        self.after_set(&answer, "notDestroyed", &id)
     }
 
     pub fn order_collections(&self, ids: Vec<String>) -> Result<()> {
-        let ids = ids
+        let update: serde_json::Map<String, Value> = ids
             .iter()
-            .map(|id| parse_id(id))
-            .collect::<Result<Vec<_>>>()?;
-        self.store.reorder_collections(&ids)?;
-        Ok(())
-    }
-
-    // ── Fetching ────────────────────────────────────────────────────────────
-
-    /// Fetches every source, or the one given, and says what is new and
-    /// which of it to announce. Failures land in the report and on the
-    /// source, never as an error.
-    pub fn refresh(&self, source_id: Option<String>) -> RefreshReport {
-        let mut report = RefreshReport::default();
-        let sources = match self.refresh_targets(source_id.as_deref()) {
-            Ok(sources) => sources,
-            Err(error) => {
-                report.failed = 1;
-                report.errors.push(error.to_string());
-                return report;
-            }
-        };
-        let collections = self.store.list_collections().unwrap_or_default();
-        let report = Mutex::new(report);
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..WORKERS.min(sources.len()) {
-                scope.spawn(|| loop {
-                    if self.cancelled.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(source) = sources.get(i) else {
-                        return;
-                    };
-                    let outcome = self.refresh_one(source, &collections);
-                    let mut report = report.lock();
-                    report.checked += 1;
-                    match outcome {
-                        Ok((fresh, notices)) => {
-                            report.new_articles += fresh;
-                            report.notices.extend(notices);
-                        }
-                        Err(error) => {
-                            report.failed += 1;
-                            report.errors.push(format!("{}: {error}", title_of(source)));
-                        }
-                    }
-                });
-            }
-        });
-        // Cleared only now: a cancel that came before the workers started
-        // still counts.
-        self.cancelled.store(false, Ordering::SeqCst);
-        report.into_inner()
-    }
-
-    /// Stops a refresh after the feeds already on their way.
-    /// Also stops the next one if none is running yet.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-    }
-
-    /// Forgets read, unstarred articles older than `keep_days`; says how many.
-    pub fn prune(&self, keep_days: u32) -> Result<u32> {
-        let report = self
-            .store
-            .prune(now_ms() - i64::from(keep_days.max(1)) * DAY_MS)?;
-        Ok(report.articles as u32)
+            .enumerate()
+            .map(|(i, id)| (id.clone(), json!({ "position": i })))
+            .collect();
+        self.call_one("NewsCollection/set", json!({ "update": update }))?;
+        self.refresh().map(|_| ())
     }
 
     // ── OPML ────────────────────────────────────────────────────────────────
 
-    /// Adds every feed of an OPML file not followed yet, folders as
-    /// collections. Says how many sources came in; nothing is fetched.
+    /// Subscribes to every feed of the file; returns how many are new.
     pub fn import_opml(&self, data: Vec<u8>) -> Result<u32> {
-        if data.len() > MAX_OPML {
-            return Err(invalid("the file is too large for a list of feeds"));
-        }
-        let file = opml::read(&data)?;
-        let mut by_url: HashMap<String, Uuid> = self
-            .store
-            .list_sources()?
-            .into_iter()
-            .map(|s| (s.url, s.id))
-            .collect();
-        let mut added = 0;
-        let mut add = |outline: &opml::Outline| -> Result<Option<Uuid>> {
-            let Ok(url) = uwunews_feed::discover::normalise(&outline.xml_url) else {
-                return Ok(None);
-            };
-            if let Some(id) = by_url.get(&url) {
-                return Ok(Some(*id));
-            }
-            let draft = SourceDraft {
-                url,
-                title: Some(outline.title.clone()).filter(|t| !t.trim().is_empty()),
-                site_url: outline.html_url.clone(),
-                notify: false,
-            };
-            match self.store.add_source(draft) {
-                Ok(record) => {
-                    added += 1;
-                    by_url.insert(record.url.clone(), record.id);
-                    Ok(Some(record.id))
-                }
-                Err(StoreError::DuplicateSource | StoreError::Invalid { .. }) => Ok(None),
-                Err(error) => Err(error.into()),
-            }
-        };
-        for outline in &file.feeds {
-            add(outline)?;
-        }
-        let mut existing = self.store.list_collections()?;
-        for (name, outlines) in &file.folders {
-            let mut ids = Vec::new();
-            for outline in outlines {
-                if let Some(id) = add(outline)? {
-                    ids.push(id);
-                }
-            }
-            if ids.is_empty() {
-                continue;
-            }
-            match existing.iter().find(|c| c.name == *name) {
-                Some(collection) if !collection.all_sources => {
-                    let mut draft = draft_of(collection);
-                    for id in ids {
-                        if !draft.source_ids.contains(&id) {
-                            draft.source_ids.push(id);
-                        }
-                    }
-                    self.store.update_collection(collection.id, draft)?;
-                }
-                Some(_) => {}
-                None => {
-                    let made = self.store.add_collection(CollectionDraft {
-                        name: name.clone(),
-                        symbol: "folder".into(),
-                        color: "pink".into(),
-                        all_sources: false,
-                        source_ids: ids,
-                        rules: CollectionRules {
-                            search_in: SEARCH_TITLE.into(),
-                            ..CollectionRules::default()
-                        },
-                        notify: false,
-                    })?;
-                    // A second folder of the same name joins this one.
-                    existing.push(made);
-                }
-            }
-        }
-        Ok(added)
+        let (client, session, acc) = self.ready()?;
+        let blob = client.upload(&session, &acc, data)?;
+        let answer = self.call_one("NewsOpml/import", json!({ "blobId": blob }))?;
+        let _ = self.refresh();
+        Ok(answer
+            .get("created")
+            .and_then(Value::as_array)
+            .map_or(0, |c| c.len() as u32))
     }
 
-    /// Every source, those in a hand-picked collection inside its folder.
     pub fn export_opml(&self) -> Result<String> {
-        let sources = self.store.list_sources()?;
-        let outline = |s: &SourceRecord| opml::Outline {
-            title: title_of(s),
-            xml_url: s.url.clone(),
-            html_url: s.site_url.clone(),
-        };
-        let mut filed = HashSet::new();
-        let mut folders = Vec::new();
-        for collection in self.store.list_collections()? {
-            if collection.all_sources || !rules_of(&collection.rules).is_empty() {
-                continue;
-            }
-            let inside: Vec<_> = sources
-                .iter()
-                .filter(|s| collection.source_ids.contains(&s.id))
-                .collect();
-            if inside.is_empty() {
-                continue;
-            }
-            filed.extend(inside.iter().map(|s| s.id));
-            folders.push((collection.name, inside.into_iter().map(outline).collect()));
-        }
-        let feeds = sources
-            .iter()
-            .filter(|s| !filed.contains(&s.id))
-            .map(outline)
-            .collect();
-        Ok(opml::write(&opml::Opml { feeds, folders }))
+        let answer = self.call_one("NewsOpml/export", json!({}))?;
+        let blob = text(&answer, "blobId").ok_or_else(|| jmap::server("Kein Export erhalten."))?;
+        let (client, session, acc) = self.ready()?;
+        String::from_utf8(client.download(&session, &acc, &blob)?)
+            .map_err(|_| jmap::server("Der Export ist kein Text."))
     }
 }
 
 impl Engine {
-    fn titles(&self) -> Result<HashMap<Uuid, String>> {
-        Ok(self
-            .store
-            .list_sources()?
-            .iter()
-            .map(|s| (s.id, title_of(s)))
-            .collect())
-    }
-
-    fn source_ids(&self) -> Result<Vec<Uuid>> {
-        Ok(self.store.list_sources()?.iter().map(|s| s.id).collect())
-    }
-
-    fn collection_record(&self, id: &str) -> Result<CollectionRecord> {
-        let id = parse_id(id)?;
-        self.store
-            .list_collections()?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| StoreError::UnknownCollection(id).into())
-    }
-
-    /// The sources a collection draws from.
-    fn members(&self, collection: &CollectionRecord) -> Result<Vec<Uuid>> {
-        if collection.all_sources {
-            self.source_ids()
-        } else {
-            Ok(collection.source_ids.clone())
-        }
-    }
-
-    fn collection_unread(
-        &self,
-        collection: &CollectionRecord,
-        all: &[Uuid],
-        unread: &HashMap<Uuid, usize>,
-    ) -> Result<u32> {
-        let members = if collection.all_sources {
-            all
-        } else {
-            &collection.source_ids
+    /// Signs in with an app password made elsewhere: what `finish_sign_in` ends with, and what
+    /// the tests use (with a plain-http session).
+    pub fn connect(&self, server: String, username: String, password: String) -> Result<Status> {
+        let account = Account {
+            server: server.trim_end_matches('/').to_string(),
+            username,
+            password,
         };
-        let rules = rules_of(&collection.rules);
-        if rules.is_empty() {
-            let n: usize = members.iter().filter_map(|id| unread.get(id)).sum();
-            return Ok(n as u32);
-        }
-        let records = self.store.articles(&StoreQuery {
-            source_ids: Some(members.to_vec()),
-            unread_only: true,
-            ..StoreQuery::default()
-        })?;
-        Ok(records.iter().filter(|r| passes(&rules, r)).count() as u32)
+        // Only an account that works is kept.
+        self.client(&account)
+            .session(&session_url(&account.server))?;
+        self.cache.lock().clear()?;
+        let raw = serde_json::to_vec(&account).map_err(|e| invalid(e.to_string()))?;
+        self.secrets.set(ACCOUNT_KEY.into(), raw);
+        self.refresh()
     }
 
-    /// A page of what a filter feed lets through: pages of its sources'
-    /// articles until enough pass.
-    fn filtered(&self, mut query: StoreQuery, rules: &Rules) -> Result<Vec<ArticleRecord>> {
-        let want = query.limit;
-        query.limit = if want == 0 { 0 } else { (want * 3).max(100) };
-        let mut out = Vec::new();
+    fn client(&self, account: &Account) -> jmap::Client {
+        jmap::Client {
+            http: self.http.clone(),
+            username: account.username.clone(),
+            password: account.password.clone(),
+        }
+    }
+
+    /// The client, the session and the News account, fetching the session when needed.
+    fn ready(&self) -> Result<(jmap::Client, Session, String)> {
+        let account = self.account().ok_or(NewsError::SignedOut {
+            message: "Nicht angemeldet.".into(),
+        })?;
+        let client = self.client(&account);
+        let known = self.session.lock().clone();
+        let session = match known {
+            Some(session) => session,
+            None => {
+                let session = client.session(&session_url(&account.server))?;
+                *self.session.lock() = Some(session.clone());
+                session
+            }
+        };
+        let acc = session.account_id.clone().ok_or(NewsError::NotEnabled)?;
+        Ok((client, session, acc))
+    }
+
+    /// One News method for the account; the answer's arguments.
+    fn call_one(&self, method: &str, mut args: Value) -> Result<Value> {
+        let (client, session, acc) = self.ready()?;
+        args["accountId"] = json!(acc);
+        let mut answers = client.call(&session, vec![json!([method, args, "0"])])?;
+        answers
+            .pop()
+            .ok_or_else(|| jmap::server("Der Server hat nicht geantwortet."))
+    }
+
+    fn after_set(&self, answer: &Value, field: &str, id: &str) -> Result<()> {
+        if let Some(error) = jmap::set_error(answer, field, id) {
+            return Err(error);
+        }
+        self.refresh().map(|_| ())
+    }
+
+    fn fetch_content(&self, id: &str) -> Result<String> {
+        let answer = self.call_one(
+            "NewsItem/get",
+            json!({ "ids": [id], "properties": ["contentHtml", "fullTextHtml"] }),
+        )?;
+        let item = answer.pointer("/list/0").cloned().unwrap_or(Value::Null);
+        let html = text(&item, "fullTextHtml")
+            .filter(|h| !h.trim().is_empty())
+            .or_else(|| text(&item, "contentHtml"))
+            .unwrap_or_default();
+        let server = self.account().map(|a| a.server).unwrap_or_default();
+        // Pictures come through the server's proxy, named relative to it.
+        Ok(html.replace("src=\"/jmap/", &format!("src=\"{server}/jmap/")))
+    }
+
+    fn load_lists(&self, client: &jmap::Client, session: &Session, acc: &str) -> Result<()> {
+        let answers = client.call(
+            session,
+            vec![
+                json!(["NewsSource/get", { "accountId": acc, "ids": null }, "s"]),
+                json!(["NewsCollection/get", { "accountId": acc, "ids": null }, "c"]),
+            ],
+        )?;
+        let list = |i: usize| {
+            answers
+                .get(i)
+                .and_then(|a| a.get("list"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let base = session_url(&self.account().map(|a| a.server).unwrap_or_default());
+        let sources: Vec<SourceRow> = list(0).iter().map(|s| source_row(s, &base)).collect();
+        let collections: Vec<CollectionRow> = list(1).iter().map(collection_row).collect();
+        let mut cache = self.cache.lock();
+        cache.replace_sources(&sources)?;
+        cache.replace_collections(&collections)?;
+        Ok(())
+    }
+
+    fn load_items(&self, client: &jmap::Client, session: &Session, acc: &str) -> Result<()> {
+        let since = self.cache.lock().meta(ITEM_STATE)?;
+        if let Some(since) = since {
+            match self.item_changes(client, session, acc, since) {
+                Ok(()) => return Ok(()),
+                Err(e @ (NewsError::Network { .. } | NewsError::SignedOut { .. })) => {
+                    return Err(e)
+                }
+                // Too old to say what changed (or anything else odd): load all again.
+                Err(_) => {}
+            }
+        }
+        let base = session_url(&self.account().map(|a| a.server).unwrap_or_default());
+        let mut all = Vec::new();
+        let mut state = None;
         loop {
-            let batch = self.store.articles(&query)?;
-            let full = query.limit > 0 && batch.len() == query.limit;
-            let last = batch.last().map(|r| (sort_at(r), r.key.clone()));
-            out.extend(batch.into_iter().filter(|r| passes(rules, r)));
-            if want > 0 && out.len() >= want {
-                out.truncate(want);
+            let answers = client.call(
+                session,
+                vec![
+                    json!(["NewsItem/query", { "accountId": acc, "position": all.len(), "limit": PAGE }, "q"]),
+                    json!(["NewsItem/get", { "accountId": acc, "properties": ITEM_PROPERTIES,
+                        "#ids": { "resultOf": "q", "name": "NewsItem/query", "path": "/ids" } }, "g"]),
+                ],
+            )?;
+            let ids = strings(answers[0].get("ids"));
+            state = state.or_else(|| text(&answers[1], "state"));
+            let rows = item_rows(&answers[1], &base);
+            self.cache.lock().put_items(&rows)?;
+            let done = ids.len() < PAGE;
+            all.extend(ids);
+            if done {
                 break;
             }
-            match last {
-                Some((at, key)) if full => {
-                    query.before_published = Some(at);
-                    query.before_key = Some(key);
-                }
-                _ => break,
-            }
         }
-        Ok(out)
+        let mut cache = self.cache.lock();
+        cache.keep_items(&all)?;
+        cache.set_meta(ITEM_STATE, state.as_deref())?;
+        Ok(())
     }
 
-    fn mark_listed(&self, scope: Scope) -> Result<()> {
-        let keys: Vec<String> = self
-            .articles(ArticleQuery {
-                scope,
-                unread_only: true,
-                search: None,
-                limit: 0,
-                before: None,
-                before_key: None,
-            })?
-            .into_iter()
-            .map(|a| a.key)
-            .collect();
-        self.set_read(keys, true)
-    }
-
-    fn refresh_targets(&self, only: Option<&str>) -> Result<Vec<SourceRecord>> {
-        match only {
-            None => Ok(self.store.list_sources()?),
-            Some(id) => {
-                let id = parse_id(id)?;
-                Ok(vec![self
-                    .store
-                    .source(id)?
-                    .ok_or(StoreError::UnknownSource(id))?])
-            }
-        }
-    }
-
-    /// Fetches one source; the number of new articles and what to announce.
-    fn refresh_one(
+    fn item_changes(
         &self,
-        source: &SourceRecord,
-        collections: &[CollectionRecord],
-    ) -> Result<(u32, Vec<Notice>)> {
-        let mut state = self.store.fetch_state(source.id)?.unwrap_or_default();
-        let first = state.last_success.is_none();
-        let validators = Validators {
-            etag: state.etag.clone(),
-            last_modified: state.last_modified.clone(),
-        };
-        state.last_attempt = Some(now_ms());
-        let fetched = match self.fetcher.fetch(&source.url, &validators) {
-            Ok(fetched) => fetched,
-            Err(error) => {
-                state.last_error = Some(error.to_string());
-                self.store.set_fetch_state(source.id, &state)?;
-                return Err(error.into());
+        client: &jmap::Client,
+        session: &Session,
+        acc: &str,
+        mut since: String,
+    ) -> Result<()> {
+        let base = session_url(&self.account().map(|a| a.server).unwrap_or_default());
+        loop {
+            let answers = client.call(
+                session,
+                vec![json!(["NewsItem/changes", { "accountId": acc, "sinceState": since, "maxChanges": PAGE }, "c"])],
+            )?;
+            let changes = &answers[0];
+            let mut changed = strings(changes.get("created"));
+            changed.extend(strings(changes.get("updated")));
+            for chunk in changed.chunks(PAGE) {
+                let got = client.call(
+                    session,
+                    vec![json!(["NewsItem/get", { "accountId": acc, "ids": chunk, "properties": ITEM_PROPERTIES }, "g"])],
+                )?;
+                self.cache.lock().put_items(&item_rows(&got[0], &base))?;
             }
-        };
-        state.last_success = state.last_attempt;
-        state.last_error = None;
-        let Fetched::Feed {
-            feed, validators, ..
-        } = fetched
-        else {
-            self.store.set_fetch_state(source.id, &state)?;
-            return Ok((0, Vec::new()));
-        };
-        state.etag = validators.etag;
-        state.last_modified = validators.last_modified;
-        if source.site_url.is_none() && feed.site_url.is_some() {
-            self.store
-                .set_source_site_url(source.id, feed.site_url.clone())?;
-        }
-        let fresh = self.store.upsert_articles(source.id, &drafts(&feed))?;
-        self.store.set_fetch_state(source.id, &state)?;
-        let unannounced = self.store.take_unnotified(&fresh)?;
-        if first {
-            return Ok((fresh.len() as u32, Vec::new()));
-        }
-        let mut notices = Vec::new();
-        for key in unannounced {
-            let Some(item) = feed
-                .items
-                .iter()
-                .find(|i| uwunews_store::article_key(source.id, &i.guid) == key)
-            else {
-                continue;
-            };
-            let asked_by = if source.notify {
-                Some(None)
-            } else {
-                collections
-                    .iter()
-                    .filter(|c| c.notify && (c.all_sources || c.source_ids.contains(&source.id)))
-                    .find(|c| {
-                        rules_of(&c.rules).matches(
-                            &item.title,
-                            &format!("{} {}", item.summary, item.content_html),
-                        )
-                    })
-                    .map(|c| Some(c.name.clone()))
-            };
-            if let Some(collection_name) = asked_by {
-                notices.push(Notice {
-                    key,
-                    title: item.title.clone(),
-                    source_id: source.id.to_string(),
-                    source_title: title_of(source),
-                    collection_name,
-                });
+            let mut cache = self.cache.lock();
+            cache.remove_items(&strings(changes.get("destroyed")))?;
+            since = text(changes, "newState").ok_or_else(|| jmap::server("Kein neuer Stand."))?;
+            cache.set_meta(ITEM_STATE, Some(&since))?;
+            if !changes
+                .get("hasMoreChanges")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Ok(());
             }
         }
-        Ok((fresh.len() as u32, notices))
+    }
+
+    /// Which items each collection holds: the server works the rules out.
+    fn load_memberships(&self, client: &jmap::Client, session: &Session, acc: &str) -> Result<()> {
+        let ids: Vec<String> = self
+            .cache
+            .lock()
+            .collections()?
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            let mut members = Vec::new();
+            loop {
+                let answers = client.call(
+                    session,
+                    vec![json!(["NewsItem/query", { "accountId": acc,
+                        "filter": { "collectionId": id }, "position": members.len(), "limit": PAGE }, "q"])],
+                )?;
+                let page = strings(answers[0].get("ids"));
+                let done = page.len() < PAGE;
+                members.extend(page);
+                if done {
+                    break;
+                }
+            }
+            self.cache.lock().set_collection_items(&id, &members)?;
+        }
+        Ok(())
     }
 }
 
-// ── Shapes ──────────────────────────────────────────────────────────────────
+// ── Plumbing ────────────────────────────────────────────────────────────────
+
+fn session_url(server: &str) -> String {
+    format!("{server}/jmap/session")
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -904,133 +882,174 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn parse_id(id: &str) -> Result<Uuid> {
-    Uuid::parse_str(id).map_err(|_| invalid(format!("not an id: {id}")))
+fn text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(String::from)
 }
 
-fn title_of(source: &SourceRecord) -> String {
-    source
-        .title
-        .clone()
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A JMAP UTCDate (`2026-12-11T15:48:31Z`, fractions allowed) as unix milliseconds.
+pub fn parse_date(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || !text.ends_with('Z') {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| text.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, min, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || min > 59 || s > 60 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + h) * 60 + min) * 60_000 + s * 1000)
+}
+
+fn scope_filter(scope: &Scope) -> ItemFilter {
+    let mut filter = ItemFilter::default();
+    match scope {
+        Scope::All => {}
+        Scope::Today => filter.since = Some(now_ms() - DAY_MS),
+        Scope::Starred => filter.starred = true,
+        Scope::Source { id } => filter.source_id = Some(id.clone()),
+        Scope::Collection { id } => filter.collection_id = Some(id.clone()),
+    }
+    filter
+}
+
+fn source_titles(cache: &Cache) -> Result<std::collections::HashMap<String, String>> {
+    Ok(cache
+        .sources()?
+        .into_iter()
+        .map(|s| (s.id, s.title))
+        .collect())
+}
+
+fn article_out(row: ItemRow, titles: &std::collections::HashMap<String, String>) -> Article {
+    Article {
+        source_title: titles.get(&row.source_id).cloned().unwrap_or_default(),
+        is_newsletter: row.email_id.is_some(),
+        key: row.id,
+        source_id: row.source_id,
+        title: row.title,
+        summary: row.summary,
+        link: row.link,
+        author: row.author,
+        image_url: row.image_url,
+        published_at: row.published_at,
+        sort_at: row.sort_at,
+        read: row.read,
+        starred: row.starred,
+    }
+}
+
+fn source_row(s: &Value, base: &str) -> SourceRow {
+    let matcher = s.pointer("/matcher/value").and_then(Value::as_str);
+    let title = text(s, "title")
         .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| host_of(&source.url))
-}
-
-fn host_of(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    host.strip_prefix("www.").unwrap_or(host).to_string()
-}
-
-/// OPML files are lists of addresses: even thousands of feeds stay far below.
-const MAX_OPML: usize = 5 * 1024 * 1024;
-
-fn sort_at(record: &ArticleRecord) -> i64 {
-    record.published_at.unwrap_or(record.fetched_at)
-}
-
-fn words(list: Vec<String>) -> Vec<String> {
-    list.into_iter()
-        .map(|w| w.trim().to_string())
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-fn rules_of(rules: &CollectionRules) -> Rules {
-    Rules {
-        any: rules.any_keywords.clone(),
-        all: rules.all_keywords.clone(),
-        exclude: rules.exclude_keywords.clone(),
-        search_in: if rules.search_in == SEARCH_CONTENT {
-            SearchIn::TitleAndContent
-        } else {
-            SearchIn::Title
-        },
+        .or_else(|| text(s, "feedTitle"))
+        .or_else(|| text(s, "url"))
+        .or_else(|| matcher.map(String::from))
+        .unwrap_or_default();
+    SourceRow {
+        id: text(s, "id").unwrap_or_default(),
+        kind: text(s, "kind").unwrap_or_else(|| "feed".into()),
+        url: text(s, "url"),
+        title,
+        site_url: text(s, "siteUrl"),
+        icon_url: text(s, "iconUrl").map(|u| jmap::absolute(base, &u)),
+        notify: s.get("notify").and_then(Value::as_bool).unwrap_or(false),
+        position: s.get("position").and_then(Value::as_i64).unwrap_or(0),
+        folder: text(s, "folder"),
+        last_fetch_at: s
+            .get("lastFetchAt")
+            .and_then(Value::as_str)
+            .and_then(parse_date),
+        last_error: text(s, "lastError"),
     }
 }
 
-fn passes(rules: &Rules, record: &ArticleRecord) -> bool {
-    rules.matches(
-        &record.title,
-        &format!("{} {}", record.summary, record.content_html),
-    )
-}
-
-fn draft_of(collection: &CollectionRecord) -> CollectionDraft {
-    CollectionDraft {
-        name: collection.name.clone(),
-        symbol: collection.symbol.clone(),
-        color: collection.color.clone(),
-        all_sources: collection.all_sources,
-        source_ids: collection.source_ids.clone(),
-        rules: collection.rules.clone(),
-        notify: collection.notify,
+fn collection_row(c: &Value) -> CollectionRow {
+    let rules = c.get("rules").cloned().unwrap_or(Value::Null);
+    CollectionRow {
+        id: text(c, "id").unwrap_or_default(),
+        name: text(c, "name").unwrap_or_default(),
+        symbol: text(c, "symbol").unwrap_or_default(),
+        color: text(c, "color").unwrap_or_default(),
+        source_ids: c
+            .get("sourceIds")
+            .filter(|v| !v.is_null())
+            .map(|v| strings(Some(v))),
+        any: strings(rules.get("any")),
+        all: strings(rules.get("all")),
+        exclude: strings(rules.get("exclude")),
+        search_content: rules.get("searchIn").and_then(Value::as_str) == Some("titleAndContent"),
+        notify: c.get("notify").and_then(Value::as_bool).unwrap_or(false),
+        position: c.get("position").and_then(Value::as_i64).unwrap_or(0),
     }
 }
 
-fn drafts(feed: &uwunews_feed::Feed) -> Vec<ArticleDraft> {
-    feed.items
-        .iter()
-        .map(|item| ArticleDraft {
-            guid: item.guid.clone(),
-            title: item.title.clone(),
-            link: item.link.clone(),
-            summary: item.summary.clone(),
-            content_html: item.content_html.clone(),
-            author: item.author.clone(),
-            image_url: item.image_url.clone(),
-            published_at: item.published_at,
+fn item_rows(answer: &Value, base: &str) -> Vec<ItemRow> {
+    let Some(list) = answer.get("list").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|i| {
+            let published_at = i
+                .get("publishedAt")
+                .and_then(Value::as_str)
+                .and_then(parse_date);
+            let received_at = i
+                .get("receivedAt")
+                .and_then(Value::as_str)
+                .and_then(parse_date);
+            let flag = |k: &str| i.get(k).and_then(Value::as_bool).unwrap_or(false);
+            Some(ItemRow {
+                id: text(i, "id")?,
+                source_id: text(i, "sourceId")?,
+                email_id: text(i, "emailId"),
+                title: text(i, "title").unwrap_or_default(),
+                summary: text(i, "summary").unwrap_or_default(),
+                link: text(i, "link"),
+                author: text(i, "author"),
+                image_url: text(i, "imageUrl").map(|u| jmap::absolute(base, &u)),
+                published_at,
+                sort_at: published_at.or(received_at).unwrap_or(0),
+                read: flag("isRead"),
+                starred: flag("isStarred"),
+            })
         })
         .collect()
 }
 
-fn source_out(
-    record: &SourceRecord,
-    unread: &HashMap<Uuid, usize>,
-    state: &FetchState,
-) -> FeedSource {
-    FeedSource {
-        id: record.id.to_string(),
-        title: title_of(record),
-        url: record.url.clone(),
-        site_url: record.site_url.clone(),
-        notify: record.notify,
-        unread: unread.get(&record.id).copied().unwrap_or(0) as u32,
-        last_fetched_at: state.last_success,
-        last_error: state.last_error.clone(),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn collection_out(record: &CollectionRecord, unread: u32) -> FeedCollection {
-    FeedCollection {
-        id: record.id.to_string(),
-        name: record.name.clone(),
-        symbol: record.symbol.clone(),
-        color: record.color.clone(),
-        all_sources: record.all_sources,
-        source_ids: record.source_ids.iter().map(Uuid::to_string).collect(),
-        any: record.rules.any_keywords.clone(),
-        all: record.rules.all_keywords.clone(),
-        exclude: record.rules.exclude_keywords.clone(),
-        search_content: record.rules.search_in == SEARCH_CONTENT,
-        notify: record.notify,
-        unread,
-    }
-}
-
-fn article_out(record: &ArticleRecord, titles: &HashMap<Uuid, String>) -> Article {
-    Article {
-        key: record.key.clone(),
-        source_id: record.source_id.to_string(),
-        source_title: titles.get(&record.source_id).cloned().unwrap_or_default(),
-        title: record.title.clone(),
-        summary: record.summary.clone(),
-        link: record.link.clone(),
-        author: record.author.clone(),
-        image_url: record.image_url.clone(),
-        published_at: record.published_at,
-        sort_at: sort_at(record),
-        read: record.read,
-        starred: record.starred,
+    #[test]
+    fn dates() {
+        assert_eq!(parse_date("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_date("2026-12-11T15:48:31Z"), Some(1_797_004_111_000));
+        assert_eq!(
+            parse_date("2024-02-29T00:00:00.123Z"),
+            Some(1_709_164_800_000)
+        );
+        assert_eq!(parse_date("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_date("gestern"), None);
     }
 }

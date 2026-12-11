@@ -2,9 +2,8 @@ import Foundation
 import Security
 import UwUNewsCore
 
-/// Where the engine keeps its keys (the vault key, the sync device key):
-/// the Keychain, readable after the first unlock so background refresh and
-/// sync work with a locked phone, and never in a backup to another device.
+/// Where the engine keeps the UwUMail app password: the Keychain, readable after
+/// the first unlock, and never in a backup to another device.
 final class KeychainSecrets: SecretStore, @unchecked Sendable {
     private let service = "app.uwunews.ios.secrets"
 

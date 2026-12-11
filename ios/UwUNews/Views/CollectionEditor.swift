@@ -211,7 +211,6 @@ struct CollectionEditor: View {
             collection.all = []
             collection.exclude = []
         }
-        if collection.notify { _ = await Notifier.requestPermission() }
         await model.save(collection)
         dismiss()
     }
