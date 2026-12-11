@@ -133,7 +133,7 @@ final class AppModel {
     func addSource(_ input: String, notify: Bool, collectionIds: [String]) async -> FeedSource? {
         guard let engine else { return nil }
         let result = await Self.off {
-            try engine.addSource(input: input, notify: notify, collectionIds: collectionIds)
+            try engine.addSource(url: input, notify: notify, collectionIds: collectionIds)
         }
         switch result {
         case let .success(source):
